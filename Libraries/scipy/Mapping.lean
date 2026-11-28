@@ -3,6 +3,7 @@ import PastaLean.Imports
 import Libraries.scipy.ScipyDef
 import Libraries.scipy.LinalgLu
 import Libraries.numpy.LinalgCholesky
+import Libraries.numpy.LinalgQR
 import Libraries.Behaviour
 
 namespace Libraries.scipy
@@ -30,6 +31,7 @@ def pythonScipyMemberMap? (member : String) : Option Lean.Name :=
   | "det" => some ``pyScipyDet
   | "lu" => some ``pyScipyLinalgLu
   | "cholesky" => some ``Libraries.numpy.pyScipyCholesky
+  | "qr" => some ``Libraries.numpy.pyScipyQr
   -- scipy.integrate
   | "odeint" => some ``pyScipyOdeint
   | _ => none
@@ -43,6 +45,7 @@ def pythonScipyMemberMapReal? (member : String) : Option Lean.Name :=
   | "gmean" => some ``pyScipyGmeanR
   | "norm" => some ``pyScipyNormR
   | "cholesky" => some ``Libraries.numpy.pyScipyCholeskyR
+  | "qr" => some ``Libraries.numpy.pyScipyQrR
   | _ => none
 
 -- `scipyBehaviour?` (type-inference return shapes) moved to `Libraries/TypeBehaviour.lean`.

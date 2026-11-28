@@ -6,6 +6,7 @@ import Libraries.numpy.Creation
 import Libraries.Behaviour
 import Libraries.numpy.NumpyDef
 import Libraries.numpy.LinalgCholesky
+import Libraries.numpy.LinalgQR
 
 namespace Libraries.numpy
 
@@ -107,6 +108,7 @@ def pythonNumpyMemberMap? (member : String) : Option Lean.Name :=
   | "inv" => some ``pyNumpyInv
   | "solve" => some ``pyNumpySolve
   | "cholesky" => some ``pyNumpyCholesky
+  | "qr" => some ``pyNumpyQr
   | _ => none
 
 /-- Exact (`ℝ`) versions of the transcendental members, used in the default numeric mode.
@@ -120,6 +122,7 @@ def pythonNumpyMemberMapReal? (member : String) : Option Lean.Name :=
   | "sqrt" => some ``pyNumpySqrtR
   | "std" => some ``pyNumpyStdR
   | "cholesky" => some ``pyNumpyCholeskyR
+  | "qr" => some ``pyNumpyQrR
   | _ => none
 
 -- `scalarField` + `numpyBehaviour?` (type-inference return shapes) moved to
