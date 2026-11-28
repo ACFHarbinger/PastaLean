@@ -318,7 +318,15 @@ partial def typeOfCall (sigs : Sigs) (env : Env) (e : Json) : PyType :=
                   -- A call to a function-VALUED variable (`b = some_func; b()`) uses the `.fn` return.
                   | .unknown => match env.get? name with
                                 | some (.fn _ ret) => ret
-                                | _ => .unknown
+                                | _ =>
+                                    -- A from-imported library member (`from numpy.linalg import det`)
+                                    -- resolves like its attribute form (`np.linalg.det`) above.
+                                    match (func.getObjValAs? String "library_module").toOption,
+                                          (func.getObjValAs? String "library_member").toOption with
+                                    | some m, some mem =>
+                                        (Libraries.libraryMemberReturn? m mem
+                                          (args.head?.elim .unknown (typeOfExpr sigs env))).getD .unknown
+                                    | _, _ => .unknown
                   | t => t
               | t => t
           | none => .unknown

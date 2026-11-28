@@ -67,6 +67,7 @@ _LAST_UNSUPPORTED = []
 # `from scipy import special`) binds a *module*-kind name that resolves `special.factorial`.
 LIBRARY_SUBMODULES = {
     "scipy": {"special", "constants", "stats", "linalg"},
+    "numpy": {"linalg"},
 }
 
 
@@ -1192,6 +1193,26 @@ def _comprehension_target_names(node):
     return names
 
 
+def _library_submodule_root(node, import_env, shadowed=frozenset()):
+    """Root library of an `<lib>.<submodule>` attribute chain (`np.linalg`, `scipy.special`), else None.
+    The base name must be a library module binding (`import numpy as np`) or an unshadowed supported
+    library name (`numpy.linalg.det` after `import numpy.linalg`)."""
+    if not (isinstance(node, dict) and node.get("node_type") == "Attribute"):
+        return None
+    base = node.get("value")
+    if not (isinstance(base, dict) and base.get("node_type") == "Name"):
+        return None
+    vid = base.get("id")
+    binding = import_env.get(vid)
+    if binding and binding.get("kind") == "module":
+        root = binding["module"]
+    elif vid in SUPPORTED_LIBRARY_IMPORTS and vid not in shadowed and not (binding and binding.get("kind") == "member"):
+        root = vid
+    else:
+        return None
+    return root if node.get("attr") in LIBRARY_SUBMODULES.get(root, set()) else None
+
+
 def _annotate_library_refs_in_expr(node, import_env, shadowed=frozenset()):
     """`shadowed` are names bound LOCALLY (parameters, assignments, comprehension/lambda binders).
     They must not be read as library references even when they happen to share a name with a
@@ -1229,6 +1250,14 @@ def _annotate_library_refs_in_expr(node, import_env, shadowed=frozenset()):
             node["library_member"] = binding["member"]
     elif node_type == "Attribute":
         value = node.get("value")
+        # `np.linalg.det` / `numpy.linalg.det` / `scipy.special.gamma`: the receiver is a library
+        # *submodule*, whose members flatten into the root library's registry. Stamp the outer
+        # attribute and do not descend into the receiver (it is not itself a library member).
+        sub_root = _library_submodule_root(value, import_env, shadowed)
+        if sub_root is not None:
+            node["library_module"] = sub_root
+            node["library_member"] = node.get("attr")
+            return
         if isinstance(value, dict) and value.get("node_type") == "Name":
             vid = value.get("id")
             binding = import_env.get(vid)
