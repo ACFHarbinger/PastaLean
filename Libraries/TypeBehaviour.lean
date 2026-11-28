@@ -60,6 +60,9 @@ def numpyBehaviour? (member : String) : Option Libraries.Behaviour :=
   else if ["any", "all"].contains member then some (ofArg0 fun _ => .bool)
   -- `qr(a)` → `(q, r)`, two matrices in the argument's field.
   else if member == "qr" then some (ofArg0 fun t => .tuple [t, t])
+  -- `eigh(a)` → `(w, v)`: eigenvalue vector + eigenvector matrix; `eigvalsh(a)` → `w`.
+  else if member == "eigh" then some (ofArg0 fun t => .tuple [.list (scalarField t), t])
+  else if member == "eigvalsh" then some (ofArg0 fun t => .list (scalarField t))
   else none
 
 end Libraries.numpy
@@ -76,6 +79,13 @@ def scipyBehaviour? (member : String) : Option Libraries.Behaviour :=
   -- `qr(a)` → `(q, r)` (`mode='full'`).
   else if member == "qr" then
     some { returns := fun as => let t := (as[0]?).getD .unknown; .tuple [t, t] }
+  -- `eigh(a)` → `(w, v)`; `eigvalsh(a)` → `w`.
+  else if member == "eigh" then
+    some { returns := fun as => let t := (as[0]?).getD .unknown;
+      .tuple [.list (Libraries.numpy.scalarField t), t] }
+  else if member == "eigvalsh" then
+    some { returns := fun as => let t := (as[0]?).getD .unknown;
+      .list (Libraries.numpy.scalarField t) }
   else none
 
 end Libraries.scipy
