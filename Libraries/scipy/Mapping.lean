@@ -5,6 +5,7 @@ import Libraries.scipy.LinalgLu
 import Libraries.numpy.LinalgCholesky
 import Libraries.numpy.LinalgQR
 import Libraries.numpy.LinalgEigh
+import Libraries.numpy.LinalgSvd
 import Libraries.Behaviour
 
 namespace Libraries.scipy
@@ -35,6 +36,8 @@ def pythonScipyMemberMap? (member : String) : Option Lean.Name :=
   | "qr" => some ``Libraries.numpy.pyScipyQr
   | "eigh" => some ``Libraries.numpy.pyScipyEigh
   | "eigvalsh" => some ``Libraries.numpy.pyScipyEigvalsh
+  | "svd" => some ``Libraries.numpy.pyScipySvd
+  | "svdvals" => some ``Libraries.numpy.pyScipySvdvals
   -- scipy.integrate
   | "odeint" => some ``pyScipyOdeint
   | _ => none
@@ -51,6 +54,8 @@ def pythonScipyMemberMapReal? (member : String) : Option Lean.Name :=
   | "qr" => some ``Libraries.numpy.pyScipyQrR
   | "eigh" => some ``Libraries.numpy.pyScipyEighR
   | "eigvalsh" => some ``Libraries.numpy.pyScipyEigvalshR
+  | "svd" => some ``Libraries.numpy.pyScipySvdR
+  | "svdvals" => some ``Libraries.numpy.pyScipySvdvalsR
   | _ => none
 
 -- `scipyBehaviour?` (type-inference return shapes) moved to `Libraries/TypeBehaviour.lean`.

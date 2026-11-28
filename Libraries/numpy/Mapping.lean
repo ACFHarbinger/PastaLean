@@ -8,6 +8,7 @@ import Libraries.numpy.NumpyDef
 import Libraries.numpy.LinalgCholesky
 import Libraries.numpy.LinalgQR
 import Libraries.numpy.LinalgEigh
+import Libraries.numpy.LinalgSvd
 
 namespace Libraries.numpy
 
@@ -112,6 +113,8 @@ def pythonNumpyMemberMap? (member : String) : Option Lean.Name :=
   | "qr" => some ``pyNumpyQr
   | "eigh" => some ``pyNumpyEigh
   | "eigvalsh" => some ``pyNumpyEigvalsh
+  | "svd" => some ``pyNumpySvd
+  | "svdvals" => some ``pyNumpySvdvals
   | _ => none
 
 /-- Exact (`ℝ`) versions of the transcendental members, used in the default numeric mode.
@@ -128,6 +131,8 @@ def pythonNumpyMemberMapReal? (member : String) : Option Lean.Name :=
   | "qr" => some ``pyNumpyQrR
   | "eigh" => some ``pyNumpyEighR
   | "eigvalsh" => some ``pyNumpyEigvalshR
+  | "svd" => some ``pyNumpySvdR
+  | "svdvals" => some ``pyNumpySvdvalsR
   | _ => none
 
 -- `scalarField` + `numpyBehaviour?` (type-inference return shapes) moved to
