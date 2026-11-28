@@ -58,6 +58,8 @@ def numpyBehaviour? (member : String) : Option Libraries.Behaviour :=
   else if ["argmax", "argmin", "searchsorted"].contains member then some (ofArg0 fun _ => .int)
   else if ["argsort", "nonzero", "shape"].contains member then some (ofArg0 fun _ => .list .int)
   else if ["any", "all"].contains member then some (ofArg0 fun _ => .bool)
+  -- `qr(a)` → `(q, r)`, two matrices in the argument's field.
+  else if member == "qr" then some (ofArg0 fun t => .tuple [t, t])
   else none
 
 end Libraries.numpy
@@ -71,6 +73,9 @@ def scipyBehaviour? (member : String) : Option Libraries.Behaviour :=
   -- `lu(a)` → `(p, l, u)`, three matrices in the argument's field.
   else if member == "lu" then
     some { returns := fun as => let t := (as[0]?).getD .unknown; .tuple [t, t, t] }
+  -- `qr(a)` → `(q, r)` (`mode='full'`).
+  else if member == "qr" then
+    some { returns := fun as => let t := (as[0]?).getD .unknown; .tuple [t, t] }
   else none
 
 end Libraries.scipy
