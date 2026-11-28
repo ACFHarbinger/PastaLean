@@ -835,8 +835,8 @@ def annotate_container_returning_calls(module_json):
 # produces one of these can't stay in `ℚ`, so its floats lower to `ℝ` instead.
 REAL_TRANSCENDENTAL_MEMBERS = {
     "math": {"sqrt", "exp", "log", "sin", "cos", "tan", "pi", "e"},
-    "numpy": {"exp", "log", "log10", "log2", "sqrt", "std"},
-    "scipy": {"pi", "gamma", "gmean", "norm"},
+    "numpy": {"exp", "log", "log10", "log2", "sqrt", "std", "cholesky"},
+    "scipy": {"pi", "gamma", "gmean", "norm", "cholesky"},
 }
 
 
