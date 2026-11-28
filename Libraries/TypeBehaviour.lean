@@ -68,6 +68,9 @@ namespace Libraries.scipy
 def scipyBehaviour? (member : String) : Option Libraries.Behaviour :=
   if ["factorial", "comb", "perm", "gamma", "erf", "pi", "golden", "golden_ratio", "tmean",
       "gmean", "hmean", "norm", "det"].contains member then some (Libraries.Behaviour.const .float)
+  -- `lu(a)` → `(p, l, u)`, three matrices in the argument's field.
+  else if member == "lu" then
+    some { returns := fun as => let t := (as[0]?).getD .unknown; .tuple [t, t, t] }
   else none
 
 end Libraries.scipy

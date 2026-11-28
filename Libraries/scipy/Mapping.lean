@@ -1,6 +1,7 @@
 import TypeInfer.PyType
 import PastaLean.Imports
 import Libraries.scipy.ScipyDef
+import Libraries.scipy.LinalgLu
 import Libraries.Behaviour
 
 namespace Libraries.scipy
@@ -26,6 +27,7 @@ def pythonScipyMemberMap? (member : String) : Option Lean.Name :=
   -- scipy.linalg
   | "norm" => some ``pyScipyNorm
   | "det" => some ``pyScipyDet
+  | "lu" => some ``pyScipyLinalgLu
   -- scipy.integrate
   | "odeint" => some ``pyScipyOdeint
   | _ => none
