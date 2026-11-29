@@ -1,6 +1,7 @@
 import Mathlib
 import Libraries.numpy.LinearAlgebra
 import Libraries.scipy.LUCore
+import Libraries.scipy.LURect
 import Libraries.scipy.ScipyDef
 
 /-!
@@ -24,7 +25,7 @@ test file checks `luArray (γ := ℚ) = pyLuField` on examples by `#guard`.
 
 namespace Libraries.scipy
 
-open Matrix Libraries.scipy.LU
+open Matrix Equiv Libraries.scipy.LU
 
 /-! ## List ↔ Matrix bridge -/
 
@@ -32,8 +33,17 @@ open Matrix Libraries.scipy.LU
 def listToMat {K : Type*} [Zero K] (n : ℕ) (A : List (List K)) : Matrix (Fin n) (Fin n) K :=
   Matrix.of fun i j => (A.getD i []).getD j 0
 
+/-- Read a list-of-rows as an `m × n` matrix (missing entries read as `0`). -/
+def listToMatRect {K : Type*} [Zero K] (m n : ℕ) (A : List (List K)) :
+    Matrix (Fin m) (Fin n) K :=
+  Matrix.of fun i j => (A.getD i []).getD j 0
+
 /-- Write a matrix as a list of rows. -/
 def matToList {K : Type*} {n : ℕ} (M : Matrix (Fin n) (Fin n) K) : List (List K) :=
+  List.ofFn fun i => List.ofFn (M i)
+
+/-- Write a rectangular matrix as a list of rows. -/
+def matToListRect {K : Type*} {m n : ℕ} (M : Matrix (Fin m) (Fin n) K) : List (List K) :=
   List.ofFn fun i => List.ofFn (M i)
 
 /-! ## Provable twin -/
@@ -44,8 +54,13 @@ def pyLuField {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K] [Inha
   if Libraries.numpy.pyNumpyIsSquare A then
     let r := lu (PivotRule.partialPivot K) (listToMat A.length A)
     (matToList ((r.1⁻¹).permMatrix K), matToList r.2.1, matToList r.2.2)
+  else if Libraries.numpy.pyNumpyIsRectangular A then
+    let m := A.length
+    let n := Libraries.numpy.pyNumpyCols A
+    let r := luRect (PivotRule.partialPivot K) (listToMatRect m n A)
+    (matToListRect ((r.perm⁻¹).permMatrix K), matToListRect r.L, matToListRect r.U)
   else
-    PastaLean.pyPanic "ValueError: lu() expects a square matrix"
+    PastaLean.pyPanic "ValueError: lu() expects a rectangular matrix"
 
 /-! ## Runnable twin -/
 
@@ -124,10 +139,87 @@ instance (priority := low) {K : Type} [Field K] [LinearOrder K] [IsStrictOrdered
 /-- Runnable twin for `Float`. -/
 instance : PyLinalgLu Float := ⟨pyLuArrayLists⟩
 
-/-- `scipy.linalg.lu(a)` → `(p, l, u)` with `a = p @ l @ u`. Square input only. -/
+/-- `scipy.linalg.lu(a)` → `(p, l, u)` with `a = p @ l @ u`. -/
 def pyScipyLinalgLu {α γ : Type} [PyScipyCompute α γ] [PyLinalgLu γ] (m : List (List α)) :
     List (List γ) × List (List γ) × List (List γ) :=
   PyLinalgLu.lu (m.map (fun row => row.map PyScipyCompute.cast))
+
+/-! ## LU-based det, inv, solve (provable, over an ordered field) -/
+
+/-- `det A = sign σ * ∏ diag U`, from the verified factorization. -/
+def pyLuDetField {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K] [Inhabited K]
+    (A : List (List K)) : K :=
+  if Libraries.numpy.pyNumpyIsSquare A then
+    let r := lu (PivotRule.partialPivot K) (listToMat A.length A)
+    (Perm.sign r.1 : K) * ∏ i, r.2.2 i i
+  else
+    PastaLean.pyPanic "ValueError: det() expects a square matrix"
+
+/-- Solve `A x = b` by forward/back substitution on the LU factors. -/
+def pyLuSolveField {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K] [Inhabited K]
+    (A : List (List K)) (b : List K) : List K :=
+  if Libraries.numpy.pyNumpyIsSquare A then
+    let n := A.length
+    let x := luSolve (PivotRule.partialPivot K) (listToMat n A) (fun i => (b.getD i 0))
+    List.ofFn x
+  else
+    PastaLean.pyPanic "ValueError: solve() expects a square matrix"
+
+/-- Inverse via one solve per column of the identity. -/
+def pyLuInvField {K : Type} [Field K] [LinearOrder K] [IsStrictOrderedRing K] [Inhabited K]
+    (A : List (List K)) : List (List K) :=
+  if Libraries.numpy.pyNumpyIsSquare A then
+    matToList (luInv (PivotRule.partialPivot K) (listToMat A.length A))
+  else
+    PastaLean.pyPanic "ValueError: inv() expects a square matrix"
+
+/-! ## Rectangular runnable twin -/
+
+/-- In-place LU for an `m × n` array. `k = min m n`; `L` is `m × k`, `U` is `k × n`. -/
+def luArrayRect {γ : Type} [PyLuScalar γ] [Inhabited γ] (A : Array (Array γ)) :
+    Array Nat × Array (Array γ) × Array (Array γ) := Id.run do
+  let m := A.size
+  let n := if m = 0 then 0 else (A[0]!).size
+  let k := min m n
+  let z := PyLuScalar.zero (γ := γ)
+  let mut U := A
+  let mut L : Array (Array γ) := Array.replicate m (Array.replicate k z)
+  let mut perm : Array Nat := Array.range m
+  for col in [0:k] do
+    let mut p := col
+    for i in [col+1:m] do
+      if PyLuScalar.absLt ((U[p]!)[col]!) ((U[i]!)[col]!) then p := i
+    if p != col then
+      U := U.swapIfInBounds col p
+      L := L.swapIfInBounds col p
+      perm := perm.swapIfInBounds col p
+    let a := (U[col]!)[col]!
+    for i in [col+1:m] do
+      let mult := if PyLuScalar.isZero a then z else PyLuScalar.div ((U[i]!)[col]!) a
+      L := L.modify i (·.set! col mult)
+      let rk := U[col]!
+      U := U.modify i fun row => Id.run do
+        let mut row := row.set! col z
+        for j in [col+1:n] do
+          row := row.set! j (PyLuScalar.sub (row[j]!) (PyLuScalar.mul mult (rk[j]!)))
+        return row
+  for i in [0:k] do
+    L := L.modify i (·.set! i (PyLuScalar.one (γ := γ)))
+  let Uout := (List.range k).toArray.map fun i =>
+    (List.range n).toArray.map fun j => (U[i]!)[j]!
+  return (perm, L, Uout)
+
+/-- Runnable rectangular LU in scipy's `(P, L, U)` list form. -/
+def pyLuArrayRectLists {γ : Type} [PyLuScalar γ] [Inhabited γ] (A : List (List γ)) :
+    List (List γ) × List (List γ) × List (List γ) :=
+  if Libraries.numpy.pyNumpyIsRectangular A then
+    let (perm, L, U) := luArrayRect (A.toArray.map List.toArray)
+    let m := A.length
+    let P := (List.range m).map fun r => (List.range m).map fun i =>
+      if perm[i]! == r then PyLuScalar.one else PyLuScalar.zero
+    (P, L.toList.map Array.toList, U.toList.map Array.toList)
+  else
+    PastaLean.pyPanic "ValueError: lu() expects a rectangular matrix"
 
 /-! ## List-level correctness of the provable twin -/
 
@@ -271,6 +363,22 @@ theorem pyScipyLinalgLu_reconstruct (a : List (List ℚ))
     simp [this]
   have := pyLuField_reconstruct a (isSquare_of_rows a h)
   simpa [pyScipyLinalgLu, hid, PyLinalgLu.lu] using this
+
+/-- `pyLuDetField` is Mathlib's determinant. -/
+theorem pyLuDetField_det (A : List (List ℚ)) (h : pyNumpyIsSquare A = true) :
+    pyLuDetField A = (listToMat A.length A).det := by
+  simp only [pyLuDetField, h, ite_true, ← lu_det]
+
+/-- `A @ inv(A) = I` for a nonsingular square list matrix, via `luInv_mul`. -/
+theorem pyLuInvField_mul (A : List (List ℚ)) (h : pyNumpyIsSquare A = true)
+    (hA : (listToMat A.length A).det ≠ 0) :
+    pyNumpyMatmul (γ := ℚ) A (pyLuInvField A) =
+      matToList (1 : Matrix (Fin A.length) (Fin A.length) ℚ) := by
+  simp only [pyLuInvField, h, ite_true]
+  conv_lhs =>
+    arg 1
+    rw [← matToList_listToMat A (square_rows A h)]
+  rw [matmul_matToList, luInv_mul (PivotRule.partialPivot ℚ) (listToMat A.length A) hA]
 
 end Theorems
 

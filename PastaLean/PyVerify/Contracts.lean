@@ -234,25 +234,73 @@ def buildSpecTheorem (thmName : TSyntax `ident)
         | none => `(∀ $argIdent, $propTy)
     `(command| @[taste_ingr] theorem $thmName : $propTy := by taste?)
 
-/-- Does any `Assign`/`AugAssign` inside `stmt` (recursing into nested bodies) target `name`? Used
-to find which mutable variables a loop threads (its mvcgen state). -/
-partial def jsonAssignsName (stmt : Json) (name : String) : Bool :=
+/-- In-place methods codegen lowers to `x := f x` (so mvcgen threads `x`). -/
+def contractMutatingMethods : List String :=
+  ["append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
+   "add", "discard", "update", "appendleft", "popleft"]
+
+/-- Root `Name` of a subscript/attribute target (`row[i][j]` → `row`). -/
+partial def contractTargetRoot? (t : Json) : Option String :=
+  match jsonNodeType? t with
+  | some "Name" => (t.getObjValAs? String "id").toOption
+  | some "Subscript" | some "Attribute" => (t.getObjVal? "value").toOption.bind contractTargetRoot?
+  | _ => none
+
+/-- Does this node assign `name`, or call a mutating method on it? -/
+def jsonMutatesNameHere (stmt : Json) (name : String) : Bool :=
   match jsonNodeType? stmt with
-  | some "Assign" | some "AugAssign" =>
+  | some "Assign" | some "AugAssign" | some "AnnAssign" =>
     match (stmt.getObjVal? "target").toOption with
     | some tgt =>
-      -- single `Name` target, OR a tuple target (`a, b = …`) whose elements include `name`.
       tgt.getObjValAs? String "id" == .ok name
         || (match tgt.getObjValAs? (Array Json) "elts" with
             | .ok elts => elts.any (·.getObjValAs? String "id" == .ok name)
             | _ => false)
+        || contractTargetRoot? tgt == some name
     | none => false
-  | _ => Id.run do
-    for key in ["body", "orelse", "finalbody"] do
-      if let .ok (arr : Array Json) := stmt.getObjValAs? (Array Json) key then
-        for s in arr do
-          if jsonAssignsName s name then return true
-    return false
+  | some "Call" =>
+    match (stmt.getObjVal? "func").toOption with
+    | some f =>
+      jsonNodeType? f == some "Attribute"
+        && (f.getObjValAs? String "attr").toOption.any contractMutatingMethods.contains
+        && contractTargetRoot? ((f.getObjVal? "value").toOption.getD Json.null) == some name
+    | none => false
+  | _ => false
+
+/-- Does any statement inside `stmt` (not a nested `def`) reassign `name`?
+An `x.append(v)` counts: codegen lowers it to `x := pyAppend x v`, which mvcgen threads. -/
+partial def jsonAssignsName (stmt : Json) (name : String) : Bool :=
+  if jsonNodeType? stmt == some "FunctionDef" then false
+  else if jsonMutatesNameHere stmt name then true
+  else match stmt with
+    | .arr a => a.any (jsonAssignsName · name)
+    | .obj kvs => kvs.toList.any (fun (_, v) => jsonAssignsName v name)
+    | _ => false
+
+/-- Names this statement itself assigns (not names assigned only inside a nested loop). -/
+def directAssignNames (stmt : Json) : Array String := Id.run do
+  let mut acc : Array String := #[]
+  match jsonNodeType? stmt with
+  | some "Assign" | some "AugAssign" | some "AnnAssign" =>
+    if let some tgt := (stmt.getObjVal? "target").toOption then
+      if let .ok name := tgt.getObjValAs? String "id" then
+        acc := acc.push name
+      if let .ok elts := tgt.getObjValAs? (Array Json) "elts" then
+        for e in elts do
+          if let .ok name := e.getObjValAs? String "id" then
+            if !acc.contains name then acc := acc.push name
+      if let some root := contractTargetRoot? tgt then
+        if !acc.contains root then acc := acc.push root
+  | some "Expr" =>
+    if let some v := (stmt.getObjVal? "value").toOption then
+      if let some f := (v.getObjVal? "func").toOption then
+        if jsonNodeType? f == some "Attribute" then
+          if (f.getObjValAs? String "attr").toOption.any contractMutatingMethods.contains then
+            if let some root := contractTargetRoot?
+                ((f.getObjVal? "value").toOption.getD Json.null) then
+              if !acc.contains root then acc := acc.push root
+  | _ => pure ()
+  return acc
 
 /-- Mutable-variable declaration order: top-level `Assign` targets, first occurrence first. This is
 the order mvcgen threads them as the loop state tuple. -/
@@ -386,18 +434,60 @@ def loopInvOfWhile (declaredOrder : Array String) (whileNode : Json) : Option Lo
     decreases := decreases, whileStateVars := stateVars }
   return some li
 
+/-- Every `for` (and contracted `while`) in preorder, one `LoopInv` each — including loops nested
+inside another loop — so `mvcgen` gets one bullet per loop. Accumulators are the `let mut`
+names already in scope that the loop body reassigns (`x.append` included). -/
+partial def collectLoops (stmts : Array Json) (scope : Array String) (declared : Array String) :
+    Array LoopInv := Id.run do
+  let mut scope := scope
+  let mut out : Array LoopInv := #[]
+  for i in [:stmts.size] do
+    let s := stmts[i]!
+    match jsonNodeType? s with
+    | some "For" =>
+      if let some base := loopInvOf scope s then
+        out := out.push base
+      let body := (s.getObjValAs? (Array Json) "body").toOption.getD #[]
+      out := out ++ collectLoops body scope declared
+    | some "While" =>
+      -- No `Decreases` → no bullet (same as before). Don't emit inner bullets either, or they
+      -- would be matched against this `while`.
+      if let some li := loopInvOfWhile declared s then
+        out := out.push li
+        let body := (s.getObjValAs? (Array Json) "body").toOption.getD #[]
+        out := out ++ collectLoops body scope declared
+    | some "If" =>
+      let body := (s.getObjValAs? (Array Json) "body").toOption.getD #[]
+      let orelse := (s.getObjValAs? (Array Json) "orelse").toOption.getD #[]
+      out := out ++ collectLoops body scope declared
+      out := out ++ collectLoops orelse scope declared
+    | some "Try" =>
+      for key in ["body", "orelse", "finalbody"] do
+        if let .ok (arr : Array Json) := s.getObjValAs? (Array Json) key then
+          out := out ++ collectLoops arr scope declared
+      if let .ok (hs : Array Json) := s.getObjValAs? (Array Json) "handlers" then
+        for h in hs do
+          if let .ok (arr : Array Json) := h.getObjValAs? (Array Json) "body" then
+            out := out ++ collectLoops arr scope declared
+    | _ => pure ()
+    let later := stmts.extract (i + 1) stmts.size
+    for n in directAssignNames s do
+      if !scope.contains n && later.any (jsonAssignsName · n) then
+        scope := scope.push n
+  return out
+
 /-- A *monadic* contracted function (has a `for` loop with `Invariant(...)`, or effects).
 Strips `Requires`/`Assume` (→ precondition), keeps everything else (so `Ensures` stay as in-body
 checkpoints and `Invariant` markers stay as provable checkpoints), and records per-loop invariant
 data. `none` when there is no contract marker. -/
 def monadicContractInfo? (body : Array Json) : Option MonadicContract := Id.run do
   let declared := declaredMutOrder body
+  let loops := collectLoops body #[] declared
   let mut requires : Array Json := #[]
   let mut ensures : Array Json := #[]
   let mut clean : Array Json := #[]
-  let mut loops : Array LoopInv := #[]
   let mut retName : Option String := none
-  let mut sawContract := false
+  let mut sawContract := loops.any fun li => !li.invariants.isEmpty
   for s in body do
     match contractArg? s with
     | some (member, arg) =>
@@ -417,14 +507,6 @@ def monadicContractInfo? (body : Array Json) : Option MonadicContract := Id.run 
         else clean := clean.push s
       | _ => clean := clean.push s
     | none =>
-      if jsonNodeType? s == some "For" then
-        if let some li := loopInvOf declared s then
-          sawContract := sawContract || !li.invariants.isEmpty
-          loops := loops.push li
-      if jsonNodeType? s == some "While" then
-        if let some li := loopInvOfWhile declared s then
-          sawContract := sawContract || !li.invariants.isEmpty
-          loops := loops.push li
       -- Record a `return <name>` so the postcondition can bind that variable as its result.
       if jsonNodeType? s == some "Return" then
         if let .ok v := s.getObjVal? "value" then

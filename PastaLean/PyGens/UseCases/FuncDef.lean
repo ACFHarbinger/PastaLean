@@ -1259,7 +1259,10 @@ def funcDefSyntax : (kind : SyntaxNodeKind) → Json →
           -- A Track-P body that reaches `ℝ` (a transcendental, or `x ** 0.5` via `rpow`) is
           -- noncomputable in exact mode — same rule as the monadic path below, which this pure path
           -- also needs (e.g. an unannotated `is_prime` helper that computes `int(a ** 0.5)`).
-          let ncP ← (pure (json.getObjValAs? Bool "_real_fn" == .ok true)) <||>
+          -- `_real_fn` is stamped in both modes. Only the exact twin is `noncomputable`;
+          -- the `'rn` Float twin (approx) must stay a plain `def` so `refute` can run it.
+          let ncP ← (pure ((← getNumericMode) == .exact &&
+              json.getObjValAs? Bool "_real_fn" == .ok true)) <||>
             bodyNeedsNoncomputable cleanBody <||> bodyCallsNoncomputable cleanBody
           if ncP then registerNoncomputableDef name
           -- A self-recursive contracted helper (`query_gcd(a,b) = … query_gcd(b, a%b)`) is not
