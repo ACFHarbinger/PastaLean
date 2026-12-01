@@ -30,3 +30,7 @@ import Libraries.pandas.Mapping
 import Libraries.passta.Mapping
 import Libraries.scipy.ScipyDef
 import Libraries.scipy.Mapping
+import Libraries.Linalg.Materialize
+import Libraries.Linalg.Taste
+import Libraries.scipy.LUCheck
+import PastaLean.PyAPI.MatrixCoe

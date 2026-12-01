@@ -31,14 +31,13 @@ section GramSchmidt
 
 variable {K : Type*} [Field K] [LinearOrder K] [IsStrictOrderedRing K]
 
-/-- Store a rectangular matrix's entries in a table (mathematically the identity). -/
-def materializeR {m n : ℕ} (M : Matrix (Fin m) (Fin n) K) : Matrix (Fin m) (Fin n) K :=
-  let t := Vector.ofFn fun i => Vector.ofFn fun j => M i j
-  Matrix.of fun i j => (t.get i).get j
+/-- Rectangular table copy; see `Libraries.Linalg.materialize`. -/
+abbrev materializeR {m n : ℕ} (M : Matrix (Fin m) (Fin n) K) : Matrix (Fin m) (Fin n) K :=
+  Libraries.Linalg.materialize M
 
 @[simp] theorem materializeR_eq {m n : ℕ} (M : Matrix (Fin m) (Fin n) K) :
     materializeR M = M := by
-  ext i j; simp [materializeR]
+  simp [materializeR]
 
 /-- Column `k` of a matrix. -/
 abbrev col' {m n : ℕ} (Q : Matrix (Fin m) (Fin n) K) (k : Fin n) : Fin m → K := fun i => Q i k

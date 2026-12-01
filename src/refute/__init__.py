@@ -104,6 +104,20 @@ def classify(prov: str, run: str, py: str) -> str | None:
         return None
     if "timeout" in worlds:
         return "NONTERMINATION"
+    # CPython never ran (harness crash, missing numpy, …). Keep the Lean verdict instead of
+    # dropping the witness: a runnable-twin failure with no exact refutation is `FLOAT_ONLY`.
+    if py == "unavailable":
+        if run == "violates" and prov in ("holds", "unknown", "unavailable"):
+            return "FLOAT_ONLY"
+        if prov == "violates" and run == "violates":
+            return "REFUTED"
+        if prov == "violates" and run == "holds":
+            return "TWIN_DIVERGENCE_PROVABLE"
+        if prov == "vacuous" or run == "vacuous":
+            return "PRECONDITION_MISMATCH" if "violates" in (prov, run) else None
+        if "violates" in (prov, run):
+            return "INCONCLUSIVE"
+        return None
     live = [w for w in worlds if w != "unavailable"]
     if len(live) < 3:
         # A world that cannot run at all (e.g. a twin that does not elaborate) is left out; the two that
@@ -273,13 +287,19 @@ def refute_source(source: str, *, session=None, seed: int = 24301, time_ms: int 
         to_judge = {o.name: [w["lits"] for w in lean_by_id.get(o.name, {}).get("witnesses", [])] for o in obs}
         judged = _run_harness(cpy_module, obs, to_judge, per_case_ms=per_case_ms,
                               timeout=60 + 5 * sum(map(len, to_judge.values())))
+        harness_error = judged.get("error")
         py_judged = {o["id"]: o.get("judged", []) for o in judged.get("obligations", [])}
 
         reports = []
         for o in obs:
             lt = lean_by_id.get(o.name, {})
             ws = []
-            for lw, pj in zip(lt.get("witnesses", []), py_judged.get(o.name, [])):
+            lean_ws = lt.get("witnesses", [])
+            py_list = py_judged.get(o.name, [])
+            # A harness crash used to zip against an empty list and discard every Lean witness.
+            paired = [(lw, None) for lw in lean_ws] if harness_error else list(zip(lean_ws, py_list))
+            prov_status = ((lt.get("prov") or {}).get("status"))
+            for lw, pj in paired:
                 prov = world_state(lw.get("prov") or lw.get("provChk"))
                 run = world_state(lw.get("run"))
                 # A twin whose search could not even start (it does not elaborate) is unavailable.
@@ -287,13 +307,25 @@ def refute_source(source: str, *, session=None, seed: int = 24301, time_ms: int 
                     run = "unavailable"
                 if prov == "unknown" and "error" in (lt.get("prov") or {}):
                     prov = "unavailable"
-                py = world_state(pj)
-                verdict = refine_with_interval(classify(prov, run, py), pj.get("interval"), prov, py)
+                if pj is None:
+                    py = "unavailable"
+                else:
+                    py = world_state(pj)
+                verdict = refine_with_interval(classify(prov, run, py),
+                                               None if pj is None else pj.get("interval"), prov, py)
+                # The exact twin often cannot be executed (`ℝ`); a runnable refutation is still a
+                # float counterexample when CPython could not confirm it.
+                if (harness_error and run == "violates" and prov_status == "untestable"
+                        and verdict in ("REFUTED", "INCONCLUSIVE", "FLOAT_ONLY")):
+                    verdict = "FLOAT_ONLY"
                 provj = lw.get("prov") or lw.get("provChk") or {}
-                if prov == "holds" and py == "violates" and provj.get("panic") and provj["panic"] == pj.get("exc"):
+                pj_exc = None if pj is None else pj.get("exc")
+                pj_interval = None if pj is None else pj.get("interval")
+                pj_explain = None if pj is None else pj.get("explain")
+                if prov == "holds" and py == "violates" and provj.get("panic") and provj["panic"] == pj_exc:
                     verdict = "PARTIALITY_GAP"
-                ws.append(Witness(lw.get("origin"), lw["lits"], prov, run, py, verdict, pj.get("exc"),
-                                  pj.get("interval"), pj.get("explain")))
+                ws.append(Witness(lw.get("origin"), lw["lits"], prov, run, py, verdict, pj_exc,
+                                  pj_interval, pj_explain))
             # A witness that only fails with a TypeError is a type confusion (a str where a list was meant):
             # real, but a violation on well-typed input says more, so it leads.
             ranked = sorted((w for w in ws if w.verdict), key=lambda w: (VERDICT_ORDER.index(w.verdict),
@@ -321,7 +353,7 @@ def refute_source(source: str, *, session=None, seed: int = 24301, time_ms: int 
                 [n for n, _ in o.params], verdict, best, proof, ws,
                 {"prov": lt.get("prov") or {}, "run": lt.get("run") or {}, "solver": solver,
                  **{k: lt[k] for k in ("smt", "solverMs") if k in lt}},
-                lt.get("error") or judged.get("error")))
+                "\n".join(e for e in (lt.get("error"), harness_error) if e) or None))
         return RefuteReport(reports, lean_code=code)
     finally:
         if own:

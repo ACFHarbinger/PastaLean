@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -106,11 +107,28 @@ def _fail(result: TranslationResult) -> int:
     return 1
 
 
-def _report_compile(label: str, lean_code: str, timeout: float) -> int:
+_SORRY_RE = re.compile(r"(?<![\w'])sorry\b")
+
+
+def _sorry_count(code: str) -> int:
+    return len(_SORRY_RE.findall(code or ""))
+
+
+def _ok_compile_line(label: str, code: str, *, flag_sorry: bool) -> str:
+    """`ok: … compiles`, with a count when the checked code still contains `sorry`."""
+    n = _sorry_count(code) if flag_sorry else 0
+    if n:
+        noun = "sorry" if n == 1 else "sorries"
+        return (f"ok: {label} compiles, with {n} `{noun}` remaining — "
+                "contracts were not fully proved")
+    return f"ok: {label} compiles"
+
+
+def _report_compile(label: str, lean_code: str, timeout: float, *, flag_sorry: bool = False) -> int:
     """Compile `lean_code` and report on stderr, so the Lean itself stays pipeable on stdout."""
     check = lean_tools.compile_check(lean_code, timeout=timeout)
     if check.ok:
-        print(f"ok: {label} compiles", file=sys.stderr)
+        print(_ok_compile_line(label, lean_code, flag_sorry=flag_sorry), file=sys.stderr)
         return 0
     print(f"compile failed: {label}", file=sys.stderr)
     for diagnostic in check.errors:
@@ -149,8 +167,8 @@ def cmd_translate(args) -> int:
         print("note: proofs left as `:= by taste?` for interactive solving in your editor; "
               "compile-checked with `sorry` in their place (fast). Pass --prove-asserts to search "
               "and splice concrete proofs now.", file=sys.stderr)
-        return _report_compile(args.file, check_code, args.timeout)
-    return _report_compile(args.file, result.lean_code, args.timeout)
+        return _report_compile(args.file, check_code, args.timeout, flag_sorry=False)
+    return _report_compile(args.file, result.lean_code, args.timeout, flag_sorry=True)
 
 
 def cmd_json(args) -> int:
@@ -331,6 +349,8 @@ def cmd_refute(args) -> int:
                     print(f"{name:28} search failed: {o.error[-300:]}")
                     continue
                 print(f"{name:28} no counterexample: {stats}, seed {args.seed}")
+                if o.error:
+                    print(f"{'':28} CPython confirmation failed: {o.error.strip().splitlines()[-1][:300]}")
                 continue
             w = o.witness
             print(f"{name:28} {o.verdict:24} {o.witness_text()}")
@@ -349,6 +369,9 @@ def cmd_refute(args) -> int:
             if "unavailable" in (w.prov, w.run):
                 missing = "provable" if w.prov == "unavailable" else "runnable"
                 print(f"{'':28} (the {missing} twin does not elaborate for this program, so it is left out)")
+            if w.py == "unavailable":
+                detail = (o.error or "CPython harness failed").strip().splitlines()[-1][:300]
+                print(f"{'':28} CPython unavailable ({detail}); the verdict is from the Lean twins")
             print(f"{'':28} provable: {w.prov} · runnable: {w.run} · CPython: {w.py}"
                   + (f" ({w.exc})" if w.exc else "")
                   + (f" · IEEE enclosure: {w.interval}" if w.interval else "") + f" · found by {w.origin}")
