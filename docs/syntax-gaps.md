@@ -11,9 +11,10 @@ failures, not compile failures). These should either be supported or made to deg
 - [ ] **Tuple-unpack in a comprehension over `zip`** — `sum(a*b for a,b in zip(xs,ys))` types the
       unpacked elements as `ℚ × ℚ` instead of `Float × Float` → `failed to synthesize PyIterable
       (List (Float × Float)) (ℚ × ℚ)`. (Index form `xs[i]*ys[i]` works.)
-- [ ] **Top-level name collisions with Mathlib** — a `def normalize` (also likely `det`-style
-      common names) → `'normalize' has already been declared`. Generated top-level defs share the
-      namespace with everything `open`ed (Mathlib). Need namespacing or a collision-safe prefix.
+- [ ] **Top-level name collisions with Mathlib, when the module has no `main`** — a library
+      stays un-namespaced so cross-file imports resolve, so `def normalize` (and other Mathlib
+      names such as `det`) still raises `'normalize' has already been declared`. A program that
+      has `main` is already wrapped in `namespace «_PyProgram»` (see Done).
 - [ ] **Dunder operator with a non-self return type** — `def __add__(self, other) -> float` is
       forced into `HAdd C C C` (result = the class), so a `Float`-returning body → type mismatch.
       Honour the dunder's actual return type / arg types.
@@ -34,9 +35,9 @@ Listed here as eventual real-support targets.
 - [ ] `with` statements (context managers)  *(now degrades — see Done below)*
 - [ ] walrus `:=` (`NamedExpr`)
 - [ ] `global` / `nonlocal`
-- [ ] foreign stdlib libs: `logging`, `random`, `os`, `sys`, `json`, `datetime`, `collections`
-      (`Counter`/`deque`/`defaultdict`), `itertools`, `re`, `hashlib`, `threading`, `csv`,
-      `asyncio` — these are foreign by design; support case-by-case if needed.
+- [ ] foreign stdlib libs with no shim: `logging`, `os`, `sys`, `threading`, `csv`, `asyncio`.
+      `json`, `datetime`, `collections`, `itertools`, `re`, `hashlib`, and `random` ship under
+      `Libraries/` and are supported imports.
 
 (`match` statements already work — not a gap.)
 
