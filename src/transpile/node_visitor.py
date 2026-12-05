@@ -531,6 +531,12 @@ class ASTToJsonLeanVisitorBase:
         # `unknown` for it rather than mistaking it for `None`, which is a different type.
         if node.value is Ellipsis:
             return {"node_type": "Constant", "value": None, "python_literal_kind": "ellipsis"}
+        # `complex` and `bytes` are not JSON. Leaving them on the node makes `json.dumps` of the
+        # whole module raise TypeError, so best-effort never gets to replace the statement.
+        if isinstance(node.value, complex):
+            raise NotImplementedError("complex literals are not supported")
+        if isinstance(node.value, bytes):
+            raise NotImplementedError("bytes literals are not supported")
         result = {
             "node_type": "Constant",
             "value": node.value
