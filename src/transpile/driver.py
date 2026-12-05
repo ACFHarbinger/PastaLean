@@ -952,6 +952,39 @@ def annotate_real_flow(module_json):
     returns_real = {name: False for name in functions}
     real_fields = set()  # instance fields `self.X` that hold an ℝ value (class-global)
 
+    def _annotation_is_float(ann):
+        return isinstance(ann, dict) and ann.get("node_type") == "Name" and ann.get("id") == "float"
+
+    def _transcendental_arg_names(fn):
+        """Names occurring in an argument of a transcendental call (`math.sqrt(x)`, …)."""
+        names = set()
+        for node in _func_own_body_nodes(fn):
+            if not isinstance(node, dict) or node.get("node_type") != "Call":
+                continue
+            func = node.get("func")
+            if not (
+                _node_uses_transcendental(node)
+                or (isinstance(func, dict) and _node_uses_transcendental(func))
+            ):
+                continue
+            for arg in node.get("args") or []:
+                for sub in _walk_json_nodes(arg, skip_nested_function_bodies=True):
+                    if isinstance(sub, dict) and sub.get("node_type") == "Name":
+                        ident = sub.get("id")
+                        if isinstance(ident, str):
+                            names.add(ident)
+        return names
+
+    # A `float` parameter fed to `math.sqrt` / `numpy.exp` / … is an `ℝ` value: the result is `ℝ`,
+    # and a contract `Result() * Result() == x` is only well-typed when `x` is `ℝ` too.
+    for name, fn in functions.items():
+        float_params = {
+            a.get("arg")
+            for a in (fn.get("args") or {}).get("args") or []
+            if isinstance(a, dict) and _annotation_is_float(a.get("annotation"))
+        }
+        real_names[name].update(_transcendental_arg_names(fn) & float_params)
+
     def expr_is_real(expr, scope):
         for node in _walk_json_nodes(expr, skip_nested_function_bodies=True):
             if not isinstance(node, dict):

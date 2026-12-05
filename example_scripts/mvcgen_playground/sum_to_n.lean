@@ -30,7 +30,7 @@ theorem sum_to_n_spec : ⦃⌜n ≥ (0 : Int)⌝⦄ sum_to_n n ⦃⇓total => �
     · ⇓⟨cur, total⟩ =>
       ⌜let i := (cur.prefix.length : Int);
         (2 : Int) *ₚ total = i *ₚ (i -ₚ (1 : Int))⌝
-  simp_all (config := { zetaDelta := true }) [taste_ingr]; grind; grind
+  simp_all (config := { zetaDelta := true }) [taste_ingr]; grind; simp_all (config := { zetaDelta := true }) [taste_ingr] <;> norm_num <;> ring
 
 theorem sum_to_n_correct :
     ∀ (n : Int),

@@ -125,6 +125,53 @@ list analogue of `pyGetItem_pair_*`. `[x,y][0] = x`, `[x,y][1] = y`. -/
     [a, b]⦋(1 : Int)⦌ = b := by
   simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
 
+/-- Literal index `k ≥ 2` into a length-9 list. A 3×3 homography is nine scalars; the
+two-element lemmas do not cover `h[2]`, `h[4]`, `h[8]`. -/
+@[taste_ingr] theorem pyGetItem_list9_0 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (0 : Int) = x0 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_1 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (1 : Int) = x1 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_2 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (2 : Int) = x2 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_3 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (3 : Int) = x3 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_4 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (4 : Int) = x4 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_5 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (5 : Int) = x5 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_6 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (6 : Int) = x6 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_7 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (7 : Int) = x7 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
+@[taste_ingr] theorem pyGetItem_list9_8 {α : Type} [Inhabited α]
+    (x0 : α) (x1 : α) (x2 : α) (x3 : α) (x4 : α) (x5 : α) (x6 : α) (x7 : α) (x8 : α) :
+    pyGetItem [x0, x1, x2, x3, x4, x5, x6, x7, x8] (8 : Int) = x8 := by
+  simp [pyGetItem, PyGetItem.getItem, pyListGetItem]
+
 /-- Python TRUE division `a / b` on ints lowers to `a /ₚ b : ℚ` (the `PyHDiv Int Int Rat` instance,
 `↑a / ↑b`). `ring`/`field_simp`/`push_cast` don't see through the `/ₚ` notation, so normalise it to
 plain `ℚ` division — then the float/rational contract goals (`triangle_area`, variance, means) close. -/

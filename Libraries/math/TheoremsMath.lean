@@ -1,7 +1,21 @@
 import Mathlib
 import Libraries.math.MathDef
+import PastaLean.PyAPI.Operators
+import PastaLean.PyAPI.TasteIngr
 
 namespace Libraries.math
+
+open PastaLean
+
+/-- `math.sqrt(x) ** 2 = x` for `x ≥ 0`, over `ℝ`. Stated with plain multiplication: `taste?`
+unfolds `*ₚ` before this rewrite. The hypothesis is `Requires(x >= 0.0)` next to an `ℝ` parameter. -/
+@[taste_ingr] theorem pyMathSqrtR_mul_self (x : ℝ) (hx : x ≥ ↑(0.0 : ℚ)) :
+    pyMathSqrtR x * pyMathSqrtR x = x := by
+  have hx' : 0 ≤ x := by
+    have h0 : ((0.0 : ℚ) : ℝ) = 0 := by norm_num
+    simpa [h0] using hx
+  simp only [pyMathSqrtR, PyMathRealArg.toReal]
+  exact Real.mul_self_sqrt hx'
 
 /-! ### `gcd` -/
 

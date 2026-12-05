@@ -88,7 +88,7 @@ attribute [simp, taste_ingr] calc_avg
 def calc_avg'rn := fun (g : Float) ↦ fun (r_p : Float) ↦ fun (w : Float) ↦
   (show Float from PastaLean.pyTrueDiv (g +ₚ r_p +ₚ w) (3.0 : Float))
 
-noncomputable def calc_entropy := fun (g : Rat) ↦ fun (r_p : Rat) ↦ fun (w : Rat) ↦
+noncomputable def calc_entropy := fun (g : Real) ↦ fun (r_p : Real) ↦ fun (w : Real) ↦
   -(g *ₚ Libraries.math.pyMathLogR (g +ₚ (1.0 : Rat)) +ₚ r_p *ₚ Libraries.math.pyMathLogR (r_p +ₚ (1.0 : Rat)) +ₚ
       w *ₚ Libraries.math.pyMathLogR (w +ₚ (1.0 : Rat)))
 
