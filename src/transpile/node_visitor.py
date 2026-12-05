@@ -612,6 +612,10 @@ class ASTToJsonLeanVisitorBase:
         }
     def visit_Call(self, node):
         """Translates ast.Call (e.g., function calls) to a JSON IR node."""
+        # `**expr` has `keyword.arg is None`. A dict key of None becomes the JSON key "null",
+        # so the spread was lowered as a keyword argument named null.
+        if any(kw.arg is None for kw in node.keywords):
+            raise NotImplementedError("keyword argument unpacking (**expr) is not supported")
         func_json = self.visit(node.func)
         args_json = [self.visit(arg) for arg in node.args]
         keywords_json = {kw.arg: self.visit(kw.value) for kw in node.keywords}
