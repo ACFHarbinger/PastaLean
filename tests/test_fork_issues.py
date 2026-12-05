@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from pastalean.main import _ok_compile_line, _sorry_count  # noqa: E402
 from pastalean.refute import classify  # noqa: E402
-from pastalean.transpile.driver import REAL_TRANSCENDENTAL_MEMBERS  # noqa: E402
+from pastalean.transpile.driver import REAL_TRANSCENDENTAL_MEMBERS, _splice_taste_winners  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
 
@@ -79,6 +79,19 @@ def test_matrix_ensures_compares_list_list_rat_and_real():
     assert "Type mismatch" not in proc.stderr
 
 
+def test_splice_drops_noop_all_goals_sorry():
+    code = "by\n  taste?\n  all_goals sorry\n"
+    off = len(code[: code.index("taste?")].encode())
+    closed = _splice_taste_winners(code, [{"pos": off, "proof": "simp_all <;> omega"}])
+    assert "sorry" not in closed, closed
+    assert "simp_all <;> omega" in closed
+    partial = _splice_taste_winners(code, [{"pos": off, "proof": "omega; sorry"}])
+    assert "all_goals sorry" in partial, partial
+    empty = _splice_taste_winners(code, [{"pos": off, "proof": ""}])
+    assert "sorry" not in empty, empty
+    assert "taste?" not in empty
+
+
 def test_nested_loop_invariant_binder():
     proc = _translate(FIXTURES / "matmul3.py", "--no-check")
     assert proc.returncode == 0, proc.stderr
@@ -88,3 +101,13 @@ def test_nested_loop_invariant_binder():
     assert "⇓⟨cur, s⟩" in code, code
     bullets = [line for line in code.splitlines() if line.strip().startswith("·")]
     assert len(bullets) >= 3, code
+
+
+def test_nested_loop_prove_asserts_has_no_sorry():
+    proc = _translate(FIXTURES / "matmul3.py", "--prove-asserts", "--check", "--timeout", "180")
+    assert proc.returncode == 0, proc.stderr
+    code = proc.stdout
+    assert "sorry" not in code, code
+    assert "taste?" not in code, code
+    assert "⇓⟨cur, out⟩" in code and "⇓⟨cur, row⟩" in code and "⇓⟨cur, s⟩" in code, code
+    assert "ok:" in proc.stderr and "sorry" not in proc.stderr, proc.stderr

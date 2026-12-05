@@ -74,6 +74,10 @@ def tasteProfile : Profile where
       -- Operator identities / `0 ≤ pyLen …` often close by simp alone; some VCs only surface after an
       -- mvcgen split, so this per-goal `simp_all` complements the up-front simplifier.
       ← `(tactic| simp_all (config := { zetaDelta := true }) [taste_ingr]),
+      -- A length step (`pyLen (pyAppend acc x) = (pref ++ [cur]).length`) is not closed by either
+      -- `simp_all` or `omega` alone, and an eager `push_cast` before a bare `omega` leaves a cast
+      -- `omega` rejects. Sequence them per goal. Nested `for` invariants (`len(out) == i`) need this.
+      ← `(tactic| simp_all (config := { zetaDelta := true }) [taste_ingr] <;> omega),
       ← `(tactic| norm_num),
       ← `(tactic| decide),
       -- `if`-laden goals (floored `pyMod`/`pyFloorDiv` after unfolding) split then close arithmetically.
