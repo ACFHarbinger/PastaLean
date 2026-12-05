@@ -836,7 +836,17 @@ class ASTToJsonLeanVisitorBase:
         return {"node_type": "Module", "body": self._hoisted_classes + body}
 
     def visit_Delete(self, node):
-        """Translates ast.Delete (e.g., del x) to a JSON IR node."""
+        """Translates ast.Delete. A slice, attribute, or nested target is refused (it used to elaborate as a no-op)."""
+        for target in node.targets:
+            index_ok = (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and not isinstance(target.slice, ast.Slice)
+            )
+            if not isinstance(target, ast.Name) and not index_ok:
+                raise NotImplementedError(
+                    "del of a slice, attribute, or nested target is not supported"
+                )
         return {
             "node_type": "Delete",
             "targets": [self.visit(target) for target in node.targets]

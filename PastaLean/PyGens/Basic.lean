@@ -460,8 +460,8 @@ def deleteSyntax : (kind : SyntaxNodeKind) → Json →
     let .ok targets := targetsJson.getArr? | throwError
       s!"Delete node 'targets' field is not an array: {targetsJson}"
     -- `del container[i]` removes an element: rebuild and reassign the (mut) container variable.
-    -- `del x` on a plain name is a binding removal with no runtime effect here. Other targets
-    -- (slices, attributes) are not supported and stay no-ops.
+    -- `del x` on a plain name is a binding removal with no runtime effect here. A slice,
+    -- attribute, or nested target is refused: a no-op would elaborate and hide the deletion.
     let mut elems : Array (TSyntax `doElem) := #[]
     for target in targets do
       if target.getObjValAs? String "node_type" == .ok "Subscript" then
@@ -476,9 +476,11 @@ def deleteSyntax : (kind : SyntaxNodeKind) → Json →
           let delIdent := mkIdent ``PastaLean.pyDelItem
           elems := elems.push (← `(doElem| $containerIdent:ident := $delIdent $containerIdent $indexCode))
         else
-          elems := elems.push (← `(doElem| let _ := ()))
-      else
+          throwError s!"del of a slice or non-name container is not supported: {target}"
+      else if target.getObjValAs? String "node_type" == .ok "Name" then
         elems := elems.push (← `(doElem| let _ := ()))
+      else
+        throwError s!"del target is not supported: {target}"
     pure ⟨mkNullNode (elems.map TSyntax.raw)⟩
   | `command, json => do
     let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
