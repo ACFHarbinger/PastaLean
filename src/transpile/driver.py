@@ -1938,6 +1938,9 @@ def invoke_lean_backend(ast_json, target, check=True, client=None):
         return {"result": False, "error": str(err)}
 
 
+_SORRY_RE = re.compile(r"(?<![\w'])sorry\b")
+
+
 def _splice_taste_winners(code, winners):
     """Replace each `taste?` proof obligation in `code` with its winning tactic, matched by *byte
     offset*: `winners` is a list of ``{"pos": <byte offset into code>, "proof": <tactic>}``. Matching
@@ -1945,6 +1948,7 @@ def _splice_taste_winners(code, winners):
     discharged records NO winner, so order-based zipping would shift every later token onto the wrong
     proof. A token with a matching winner gets it (prettified); a `with taste?` with no winner is a
     self-closed `mvcgen` → drop the dead `with` clause; any other unmatched `taste?` → `sorry`.
+    A closed proof (no `sorry` of its own) also drops a following `all_goals sorry` catch-all.
 
     Comment/string aware: `taste?` ALSO shows up inside docstrings/comments (e.g. ``:= by taste?`` in
     prose), which aren't elaborated and have no winner. Those never match a `pos`, so they're left
@@ -2008,20 +2012,30 @@ def _splice_taste_winners(code, winners):
         if code.startswith("taste?", i):
             # Byte offset of this token into `code` (the winners' `pos` is byte-based, UTF-8).
             off = len(code[:i].encode("utf-8"))
+            closed = False
             if off in by_pos:
                 proof = by_pos[off]
                 if proof.strip():
                     # The recorded `c₁; c₂; …` sequence — drop it in verbatim (no `first`, no merge).
                     out.append(proof)
+                    closed = _SORRY_RE.search(proof) is None
                 else:
                     # Empty proof: `mvcgen` discharged every VC, so the trailing `taste?` ran on no
                     # goals. Prune the dangling `taste?` line for a clean `mvcgen [...]`.
                     while out and out[-1].strip() == "":
                         out.pop()
+                    closed = True
             else:
                 # Unmatched `taste?` (e.g. inside prose, or no recorded proof) → keep it compiling.
                 out.append("sorry")
             i += len("taste?")
+            # A fully closed `taste?` makes the generated `all_goals sorry` catch-all a no-op that
+            # still reads as an unproved contract. Drop it. A proof that itself used `sorry` keeps
+            # the catch-all: a fresh elaboration can leave one more goal than the warm run saw.
+            if closed:
+                m = re.match(r"[^\S\n]*\n[^\S\n]*all_goals sorry\b", code[i:])
+                if m:
+                    i += m.end()
             continue
         out.append(c)
         i += 1
