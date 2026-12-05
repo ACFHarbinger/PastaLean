@@ -95,7 +95,7 @@ def concentration'rn := fun (amount : Float) ↦ fun (vol : Float) ↦
     -/
     PastaLean.pyTrueDiv amount vol)
 
-noncomputable def body_load := fun (depot : Rat) ↦ fun (central : Rat) ↦ fun (periph : Rat) ↦
+noncomputable def body_load := fun (depot : Real) ↦ fun (central : Real) ↦ fun (periph : Real) ↦
   /-
   Total body drug load as the Euclidean norm of the compartment vector (via scipy).
   -/

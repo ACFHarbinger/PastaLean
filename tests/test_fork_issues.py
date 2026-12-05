@@ -103,6 +103,18 @@ def test_nested_loop_invariant_binder():
     assert len(bullets) >= 3, code
 
 
+def test_scalar_contracts_prove_without_sorry():
+    proc = _translate(
+        ROOT / "example_scripts" / "mvcgen_playground" / "scalar_contracts.py",
+        "--prove-asserts", "--no-check", "--mode", "prove", "--timeout", "180",
+    )
+    assert proc.returncode == 0, proc.stderr
+    code = proc.stdout
+    assert "sorry" not in code, code
+    assert "taste?" not in code, code
+    assert "theorem sq_correct : ∀ (x : Real)" in code or "theorem sq_correct : ∀ (x : ℝ)" in code, code
+
+
 def test_nested_loop_prove_asserts_has_no_sorry():
     proc = _translate(FIXTURES / "matmul3.py", "--prove-asserts", "--check", "--timeout", "180")
     assert proc.returncode == 0, proc.stderr

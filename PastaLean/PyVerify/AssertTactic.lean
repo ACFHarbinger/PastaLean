@@ -78,6 +78,11 @@ def tasteProfile : Profile where
       -- `simp_all` or `omega` alone, and an eager `push_cast` before a bare `omega` leaves a cast
       -- `omega` rejects. Sequence them per goal. Nested `for` invariants (`len(out) == i`) need this.
       ← `(tactic| simp_all (config := { zetaDelta := true }) [taste_ingr] <;> omega),
+      -- Literal `h[k]` for `k ≥ 2` (a 3×3 homography) reduces via `taste_ingr`, then `norm_num`
+      -- clears the `0.0`/`1.0` coefficients. A remaining field equation needs `field_simp; ring`.
+      ← `(tactic| simp_all (config := { zetaDelta := true }) [taste_ingr] <;> norm_num),
+      ← `(tactic| simp_all (config := { zetaDelta := true }) [taste_ingr] <;> norm_num <;> ring),
+      ← `(tactic| simp_all (config := { zetaDelta := true }) [taste_ingr] <;> field_simp <;> ring),
       ← `(tactic| norm_num),
       ← `(tactic| decide),
       -- `if`-laden goals (floored `pyMod`/`pyFloorDiv` after unfolding) split then close arithmetically.
