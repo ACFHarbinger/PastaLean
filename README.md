@@ -558,7 +558,7 @@ comparison also exposed that the provable twin's `int(x)` floored instead of tru
 
 ## Libraries
 
-Python libraries are supported by writing Lean definitions for the library's API, plus a `Mapping.lean` that maps each Python member name to its Lean definition. No library names live in the code generator. Shims currently ship for `math`, `bisect`, `collections`, `functools`, `hashlib`, `heapq`, `itertools`, `operator`, `random`, `string`, `sortedcontainers`, `numpy`, `pandas` and `scipy` (`pastalean libraries` lists them).
+Python libraries are supported by writing Lean definitions for the library's API, plus a `Mapping.lean` that maps each Python member name to its Lean definition. No library names live in the code generator. Shims currently ship for `bisect`, `collections`, `datetime`, `functools`, `hashlib`, `heapq`, `itertools`, `json`, `math`, `numpy`, `operator`, `pandas`, `passta` (imported from Python as `contracts`), `random`, `re`, `scipy`, `sortedcontainers`, and `string` (`pastalean libraries` lists them).
 
 For example, see the [math](./Libraries/math/) library, which uses Mathlib to implement Python's `math` module.
 

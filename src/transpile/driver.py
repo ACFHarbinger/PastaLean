@@ -23,12 +23,15 @@ from ..pysyntax import called_functions, strip_contract_decorators
 logger = logging.getLogger(__name__)
 
 def get_supported_libraries():
-    # Read directory names from the Libraries folder to determine supported libraries
+    # A Python shim is a subdirectory with Mapping.lean. Shared Lean (`Libraries/Linalg`) is not one.
     libraries_path = LIBRARIES_DIR
     if not libraries_path.exists() or not libraries_path.is_dir():
         logger.warning("Libraries directory not found at %s; no libraries will be supported.", libraries_path)
         return set()
-    return {f.name for f in libraries_path.iterdir() if f.is_dir()}
+    return {
+        f.name for f in libraries_path.iterdir()
+        if f.is_dir() and (f / "Mapping.lean").is_file()
+    }
 
 SUPPORTED_LIBRARY_IMPORTS = get_supported_libraries()
 
