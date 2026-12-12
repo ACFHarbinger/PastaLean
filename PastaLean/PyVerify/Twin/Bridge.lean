@@ -211,8 +211,7 @@ private theorem repeat_loop {α : Type} (l acc : List α) (xs : List Nat) :
 
 @[twin] theorem pyIndex_array_twin {α : Type} [DecidableEq α] (l : List α) (x : α) (s : Int) :
     pyIndex l.toArray x s = pyIndex l x s := by
-  simp only [pyIndex, PyIndex.pyIndex]
-  rfl
+  simp [pyIndex, PyIndex.pyIndex]
 
 @[twin] theorem pyIter_array_twin {α : Type} (l : List α) : pyIter l.toArray = pyIter l := by
   simp [pyIter, PyIterable.toPyList]

@@ -209,8 +209,8 @@ instance : Neg PyAny where neg | .int n => .int (-n) | .float q => .float (-q) |
 This is what makes a boxed polymorphic function like `def add(a, b): return a + b` run at *both* `int`
 and `str`: `a +ₚ b` is one definition that inspects the constructors at runtime. Same-type operands
 combine as Python does (`int+int`, `str++str`, `list++list`); numeric operands promote to `float`;
-`bool` counts as `0`/`1`. A genuine mismatch (`1 + "a"`) yields `none` rather than raising — a soft
-failure that keeps the operation total. -/
+`bool` counts as `0`/`1`. A genuine mismatch (`1 + "a"`) still yields `none` (the total model
+`pyany_cases` relies on) but records a `TypeError` for refute. -/
 
 namespace PyAny
 
@@ -232,37 +232,55 @@ def numBinop (fi : Int → Int → Int) (fq : Rat → Rat → Rat) (a b : PyAny)
 def add : PyAny → PyAny → PyAny
   | .str a, .str b => .str (a ++ b)
   | .list a, .list b => .list (a ++ b)
-  | a, b => (numBinop (· + ·) (· + ·) a b).getD .none
+  | a, b => match numBinop (· + ·) (· + ·) a b with
+      | some v => v
+      | Option.none => pyRaiseOr "TypeError: unsupported operand type(s) for +" .none
 
-def sub (a b : PyAny) : PyAny := (numBinop (· - ·) (· - ·) a b).getD .none
+def sub (a b : PyAny) : PyAny :=
+  match numBinop (· - ·) (· - ·) a b with
+  | some v => v
+  | Option.none => pyRaiseOr "TypeError: unsupported operand type(s) for -" .none
 def mul : PyAny → PyAny → PyAny
   | .str a, .int n => .str (String.join (List.replicate n.toNat a))
   | .int n, .str a => .str (String.join (List.replicate n.toNat a))
-  | a, b => (numBinop (· * ·) (· * ·) a b).getD .none
+  | a, b => match numBinop (· * ·) (· * ·) a b with
+      | some v => v
+      | Option.none => pyRaiseOr "TypeError: unsupported operand type(s) for *" .none
 
 private def toRat : Sum Int Rat → Rat := fun | .inl n => (n : Rat) | .inr q => q
 
 /-- Python `/` is always true division → `float`. -/
 def div (a b : PyAny) : PyAny :=
   match asNum a, asNum b with
-  | some x, some y => let d := toRat y; if d == 0 then .none else .float (toRat x / d)
-  | _, _ => .none
+  | some x, some y =>
+      let d := toRat y
+      if d == 0 then pyRaiseOr "ZeroDivisionError: division by zero" .none
+      else .float (toRat x / d)
+  | _, _ => pyRaiseOr "TypeError: unsupported operand type(s) for /" .none
 
 /-- Python `//`: `int//int` stays `int` (floored), else a floored `float`. -/
 def floordiv (a b : PyAny) : PyAny :=
   match asNum a, asNum b with
-  | some (.inl x), some (.inl y) => if y == 0 then .none else .int (pyFloorDiv x y)
-  | some x, some y => let d := toRat y; if d == 0 then .none else .float ((Rat.floor (toRat x / d) : Int) : Rat)
-  | _, _ => .none
+  | some (.inl x), some (.inl y) =>
+      if y == 0 then pyRaiseOr "ZeroDivisionError: integer division or modulo by zero" .none
+      else .int (pyFloorDiv x y)
+  | some x, some y =>
+      let d := toRat y
+      if d == 0 then pyRaiseOr "ZeroDivisionError: integer division or modulo by zero" .none
+      else .float ((Rat.floor (toRat x / d) : Int) : Rat)
+  | _, _ => pyRaiseOr "TypeError: unsupported operand type(s) for //" .none
 
 /-- Python `%`: `int%int` stays `int`, else float modulo `a - b*⌊a/b⌋`. -/
 def mod (a b : PyAny) : PyAny :=
   match asNum a, asNum b with
-  | some (.inl x), some (.inl y) => if y == 0 then .none else .int (pyMod x y)
+  | some (.inl x), some (.inl y) =>
+      if y == 0 then pyRaiseOr "ZeroDivisionError: integer modulo by zero" .none
+      else .int (pyMod x y)
   | some x, some y =>
       let xr := toRat x; let yr := toRat y
-      if yr == 0 then .none else .float (xr - yr * ((Rat.floor (xr / yr) : Int) : Rat))
-  | _, _ => .none
+      if yr == 0 then pyRaiseOr "ZeroDivisionError: integer modulo by zero" .none
+      else .float (xr - yr * ((Rat.floor (xr / yr) : Int) : Rat))
+  | _, _ => pyRaiseOr "TypeError: unsupported operand type(s) for %" .none
 
 /-- Python `**`: `int**(≥0)` stays `int`; an integer exponent otherwise gives a `float`; a fractional
 exponent is transcendental (soft-`none`). -/
@@ -367,10 +385,12 @@ instance (priority := low) {α} [PyToValue α] : PyShiftRight α PyAny PyAny whe
 
 /-- `float(x)` / the `/`-in-run-twin cast on a boxed value: read its numeric tag as a `Float`. -/
 instance : PyFloatCast PyAny where
-  pyFloat v := match PyAny.asNum v with
-    | some (.inl n) => Float.ofInt n
-    | some (.inr q) => q.toFloat
-    | Option.none => 0.0
+  pyFloat v := match v with
+    | .str s => pyParseFloat s
+    | _ => match PyAny.asNum v with
+      | some (.inl n) => Float.ofInt n
+      | some (.inr q) => q.toFloat
+      | Option.none => PastaLean.pyPanic "TypeError: float() argument must be a string or a real number"
 
 /-! ### Container protocols — delegate to the boxed value's own instance
 
@@ -392,7 +412,9 @@ def PyAny.dictSet (kvs : List (PyAny × PyAny)) (k v : PyAny) : List (PyAny × P
 /-- A *typed* list indexed by a *boxed* index (`xs[k]` where `k` is dynamic, e.g. a loop variable
 that stayed `PyAny`) — unbox an integer index and delegate to the list instance. -/
 instance {α : Type} [Inhabited α] : PyGetItem (List α) PyAny α where
-  getItem xs i := match i with | .int n => pyListGetItem xs n | _ => default
+  getItem xs i := match i with
+    | .int n => pyListGetItem xs n
+    | _ => PastaLean.pyPanic "TypeError: list indices must be integers or slices, not str"
 
 /-- A boxed value indexed by a boxed index (list/str position, or dict key). The index is an `outParam`,
 so this is the only `PyGetItem PyAny _ _`: codegen boxes a concrete index (TypeInfer's `_any_container`). -/
@@ -403,16 +425,21 @@ instance : PyGetItem PyAny PyAny PyAny where
         | .list xs => pyListGetItem xs n
         | .str s => .str (pyStringGetItemStr s n)
         | .dict kvs => PyAny.dictGet kvs i
-        | _ => .none
+        | .none => PastaLean.pyPanic "TypeError: 'NoneType' object is not subscriptable"
+        | _ => PastaLean.pyPanic "TypeError: object is not subscriptable"
     | k => match v with
         | .dict kvs => PyAny.dictGet kvs k
-        | _ => .none
+        | .list _ => PastaLean.pyPanic "TypeError: list indices must be integers or slices"
+        | .str _ => PastaLean.pyPanic "TypeError: string indices must be integers"
+        | _ => PastaLean.pyPanic "TypeError: object is not subscriptable"
 
 /-- `s[k]` on a concrete `String` indexed by a *boxed* index (`k` is a dynamic value that stayed
 `PyAny`, e.g. an un-inferred loop variable) — unbox an integer index and delegate to the string
-instance; any other index yields the empty string. -/
+instance; any other index is a `TypeError`. -/
 instance : PyGetItem String PyAny String where
-  getItem s i := match i with | .int n => pyStringGetItemStr s n | _ => ""
+  getItem s i := match i with
+    | .int n => pyStringGetItemStr s n
+    | _ => PastaLean.pyPanic "TypeError: string indices must be integers"
 
 instance : PySetItem PyAny PyAny PyAny where
   setItem v k x :=
@@ -488,14 +515,17 @@ These let an un-inferred (`PyAny`) parameter be `int()`-cast, membership-tested,
 sorted, and summed, reusing the concrete `List`/`String` runtime and reboxing results. -/
 
 /-- `int(x)` on a boxed value: numeric tags read directly (float truncates toward zero, matching
-Python `int()`); a numeric string parses; everything else is `0`. -/
+Python `int()`); a numeric string parses; anything else is a `ValueError`/`TypeError`. -/
 instance : PyIntCast PyAny where
   pyInt
     | .int n => n
     | .bool b => if b then 1 else 0
     | .float q => q.num.tdiv (q.den : Int)
-    | .str s => (s.trimAscii.toInt?).getD 0
-    | _ => 0
+    | .str s => match pyParseIntLiteral? s with
+        | some n => n
+        | none => pyPanic s!"ValueError: invalid literal for int() with base 10: {pyReprString s}"
+    | .none => PastaLean.pyPanic "TypeError: int() argument must be a string, a bytes-like object or a real number, not 'NoneType'"
+    | _ => PastaLean.pyPanic "TypeError: int() argument must be a string, a bytes-like object or a real number"
 
 /-- `needle in x` on a boxed container: list membership (element equality) or substring test.
 `β` is an `outParam`, so a concrete needle (e.g. `ℤ`) coerces to `PyAny` via `CoeTail`; only this

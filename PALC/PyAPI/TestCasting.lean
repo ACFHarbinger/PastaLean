@@ -24,6 +24,7 @@ open PastaLean
 
 -- `float(str)` must actually parse decimals (a stub once returned 0.0 for everything but
 -- inf/nan, silently breaking `float(input())`). Only exact-in-binary values are guarded.
+-- `"oops"` is a `ValueError` (`pyPanic`); the logical value is still `0.0`.
 #guard pyFloat "2.75" == (2.75 : Float)
 #guard pyFloat "  -0.5 " == (-0.5 : Float)
 #guard pyFloat "10" == (10.0 : Float)

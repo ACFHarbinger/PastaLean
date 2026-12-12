@@ -1,4 +1,5 @@
 import PastaLean.Imports
+import PastaLean.PyAPI.PyPanic
 
 namespace PastaLean
 
@@ -18,7 +19,7 @@ def pyAppend : List α → α → List α :=
 /--
 Concrete list implementation for Python-style `pop(index)`.
 
-If the index is out of bounds, return the provided default and leave the list unchanged.
+If the index is out of bounds and no default is supplied, raise `IndexError`.
 -/
 def pyListPop (xs : List α) (idx : Int) (default : Option α := none) : (Option α × List α) :=
   if 0 <= idx then
@@ -26,10 +27,14 @@ def pyListPop (xs : List α) (idx : Int) (default : Option α := none) : (Option
     if hUpper : natIdx < xs.length then
       let value := xs.get ⟨natIdx, hUpper⟩
       (some value, xs.eraseIdx natIdx)
-    else
-      (default, xs)
-  else
-    (default, xs)
+    else match default with
+      | some d => (some d, xs)
+      | none => (pyPanic (if xs.length == 0 then "IndexError: pop from empty list"
+          else "IndexError: pop index out of range"), xs)
+  else match default with
+    | some d => (some d, xs)
+    | none => (pyPanic (if xs.length == 0 then "IndexError: pop from empty list"
+        else "IndexError: pop index out of range"), xs)
 
 /--
 API for `list.extend()` which concatenates two lists.
@@ -46,10 +51,12 @@ def pyExtend : List α → List α → List α :=
 API for `list.index()` which returns the index of the first occurrence of the given
 element in the list, or raises at runtime when the element is missing.
 -/
-def pyListIndex [DecidableEq α] (xs : List α) (elem : α) : Int :=
-  match xs.findIdx? (fun x => x = elem) with
-  | some idx => idx
-  | none => panic! s!"ValueError: Element is not in list"
+def pyListIndex [DecidableEq α] (xs : List α) (elem : α) (start : Int := 0) : Int :=
+  let n : Int := xs.length
+  let lo : Int := if start < 0 then max 0 (n + start) else min start n
+  match (xs.drop lo.toNat).findIdx? (fun x => x = elem) with
+  | some idx => (idx : Int) + lo
+  | none => PastaLean.pyPanic "ValueError: Element is not in list"
 
 def pyListFind [DecidableEq α] (xs : List α) (elem : α) : Int :=
   match xs.findIdx? (fun x => x = elem) with
@@ -111,27 +118,40 @@ def pySliceSet {α : Type} (xs : List α) (start stop : Option Int) (repl : List
   let e := max s e
   xs.take s ++ repl ++ xs.drop e
 
-/-- Walk the extended-slice target indices `i, i+st, …` (while `< e`), writing successive `repl`
-elements. Stops when `repl` runs out or the next index leaves the list. -/
-private def sliceSetStepAux {α : Type} (arr : Array α) (i e st : Int) : List α → Array α
-  | [] => arr
-  | v :: rest =>
-      if i ≥ 0 ∧ i < e ∧ i.toNat < arr.size then
-        sliceSetStepAux (arr.set! i.toNat v) (i + st) e st rest
-      else arr
+/-- Target indices of `xs[start:stop:step]`, matching `pyListSliceStep`'s walk. -/
+private def pySliceAssignIndices (len : Int) (start stop step : Option Int) : List Int :=
+  let s : Int := step.getD 1
+  if s == 0 then []
+  else
+    let clampPos (i : Int) : Int := if i < 0 then max 0 (len + i) else min i len
+    let clampNeg (i : Int) : Int := if i < 0 then max (-1) (len + i) else min i (len - 1)
+    let lo : Int := if s > 0 then (match start with | none => 0 | some i => clampPos i)
+                    else (match start with | none => len - 1 | some i => clampNeg i)
+    let hi : Int := if s > 0 then (match stop with | none => len | some i => clampPos i)
+                    else (match stop with | none => -1 | some i => clampNeg i)
+    let rec go (idx : Int) (fuel : Nat) (acc : List Int) : List Int :=
+      match fuel with
+      | 0 => acc.reverse
+      | fuel + 1 =>
+        let onSide := if s > 0 then idx < hi else idx > hi
+        if onSide && idx ≥ 0 && idx < len then go (idx + s) fuel (idx :: acc) else acc.reverse
+    go lo (len.toNat + 1) []
 
-/-- Python extended slice assignment `xs[start:stop:step] = repl` for a positive `step` (the common
-`xs[::2] = …` / `xs[1::2] = …`): overwrite `xs[start], xs[start+step], …` with `repl` in order. A
-non-positive step is left unmodelled (returns `xs` unchanged). -/
+/-- Python extended slice assignment `xs[start:stop:step] = repl`. A `step` of `0` is a
+`ValueError`; `repl` must have the same length as the slice. -/
 def pySliceSetStep {α : Type} (xs : List α) (start stop step : Option Int) (repl : List α) : List α :=
   let st := step.getD 1
-  if st ≤ 0 then xs
+  if st == 0 then pyPanic "ValueError: slice step cannot be zero"
   else
-    let n : Int := xs.length
-    let clamp (b : Int) : Int := let v := if b < 0 then b + n else b; max 0 (min v n)
-    let s := clamp (start.getD 0)
-    let e := clamp (stop.getD n)
-    (sliceSetStepAux xs.toArray s e st repl).toList
+    let idxs := pySliceAssignIndices xs.length start stop step
+    if idxs.length != repl.length then
+      pyPanic s!"ValueError: attempt to assign sequence of size {repl.length} to extended slice of size {idxs.length}"
+    else
+      Id.run do
+        let mut arr := xs.toArray
+        for (i, v) in idxs.zip repl do
+          if i ≥ 0 ∧ i.toNat < arr.size then arr := arr.set! i.toNat v
+        return arr.toList
 
 
 theorem pyListReverse_involution (xs : List α) : pyReverse (pyReverse xs) = xs := by
@@ -187,8 +207,11 @@ Only the left-end operations need their own helpers. -/
 /-- `deque.appendleft(x)`: `pyAppendLeft [2, 3] 1 = [1, 2, 3]`. -/
 def pyAppendLeft (xs : List α) (x : α) : List α := x :: xs
 
-/-- The element `deque.popleft()` returns: the head, or `default` when empty. -/
-def pyPopLeftValue [Inhabited α] (xs : List α) : α := xs.headD default
+/-- The element `deque.popleft()` returns: the head, or `IndexError` when empty. -/
+def pyPopLeftValue [Inhabited α] (xs : List α) : α :=
+  match xs with
+  | x :: _ => x
+  | [] => PastaLean.pyPanic "IndexError: pop from an empty deque"
 
 /-- The deque after `popleft()` removes its head. -/
 def pyPopLeftRest (xs : List α) : List α := xs.tail
