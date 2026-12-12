@@ -95,6 +95,7 @@ def listCompTargetLambda (targetJson : Json) (body : TSyntax `term) :
       let targetIdent ← getCode targetJson `ident
       -- Ascribe the binder to the iterable's element type (`_ty`, stamped by TypeInfer), so
       -- `for group in (groups : List String)` yields `group : String`, not the default.
+      -- `pyTypeSyntax?` lowers `float` with the current numeric mode (`ℚ` exact, `Float` run).
       match ← (jsonFieldOption targetJson "_ty").mapM (fun ann => pyTypeSyntax? (TypeInfer.ofAnnotation ann)) with
       | some (some ty) => `(fun ($targetIdent : $ty) => $body)
       | _ => `(fun $targetIdent => $body)
@@ -113,6 +114,8 @@ def listCompTargetLambda (targetJson : Json) (body : TSyntax `term) :
         result ← destructureCompTarget elts[i]! (← compAccessTerm listUnpack pairIdent i n) result
       -- Ascribe the pair param to the iterable's element type (`_pair_ty`, stamped by TypeInfer), so
       -- the body doesn't pin it wrong (`c *ₚ v` over `sorted(cnt.items())` would default to `ℤ × ℤ`).
+      -- `pyTypeSyntax?` lowers a float pair with the current numeric mode (`ℚ × ℚ` exact,
+      -- `Float × Float` in the run twin) — a fixed `ℚ` ascription would fight `pyZip` of `List Float`.
       match ← (jsonFieldOption targetJson "_pair_ty").mapM (fun ann => pyTypeSyntax? (TypeInfer.ofAnnotation ann)) with
       | some (some ty) => `(fun ($pairIdent : $ty) => $result)
       | _ => `(fun $pairIdent => $result)

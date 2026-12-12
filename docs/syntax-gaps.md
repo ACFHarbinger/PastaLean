@@ -8,16 +8,6 @@ The transpiler **accepts** these and emits Lean, but the Lean **fails to compile
 NOT caught by the best-effort fallback (which only degrades node-level / backend-level *transpile*
 failures, not compile failures). These should either be supported or made to degrade.
 
-- [ ] **Tuple-unpack in a comprehension over `zip`** — `sum(a*b for a,b in zip(xs,ys))` types the
-      unpacked elements as `ℚ × ℚ` instead of `Float × Float` → `failed to synthesize PyIterable
-      (List (Float × Float)) (ℚ × ℚ)`. (Index form `xs[i]*ys[i]` works.)
-- [ ] **Top-level name collisions with Mathlib, when the module has no `main`** — a library
-      stays un-namespaced so cross-file imports resolve, so `def normalize` (and other Mathlib
-      names such as `det`) still raises `'normalize' has already been declared`. A program that
-      has `main` is already wrapped in `namespace «_PyProgram»` (see Done).
-- [ ] **Dunder operator with a non-self return type** — `def __add__(self, other) -> float` is
-      forced into `HAdd C C C` (result = the class), so a `Float`-returning body → type mismatch.
-      Honour the dunder's actual return type / arg types.
 - [ ] **`try`/`except` whose body `return`s a value** — `try: return int(s) except: return -1` →
       `pure a✝ : PUnit` vs `ℤ`. The exception-monad lowering mishandles a `return` inside the
       `try`. (Plain `raise` works; `try`/`except` without a return-in-body presumably works.)
@@ -42,6 +32,17 @@ Listed here as eventual real-support targets.
 (`match` statements already work — not a gap.)
 
 ## Done
+- [x] **Tuple-unpack in a comprehension over `zip` of float lists** — `sum(a*b for a,b in zip(xs,ys))`
+      used to ascribe the unpacked pair as `ℚ × ℚ` over a run-twin `List (Float × Float)` iterable.
+      `_pair_ty` is now lowered through `pyTypeSyntax?` (`PastaLean/PyGens/UseCases/ListComp.lean`),
+      so the prove twin ascribes `ℚ × ℚ` (over `List Rat`) and the run twin `Float × Float` (over
+      `List Float`). Without that ascription the body `a *ₚ b` would pin `ℤ × ℤ`. Regression:
+      `example_scripts/commands/zip_float_sum.py`.
+- [x] **Dunder operator with a non-self return type** — `def __add__(self, other: float) -> float` was
+      forced into `PyHAdd C C C` because `functionReturnTypeSyntax?` leaves `float` unascribed in exact
+      mode and the instance treated that as the class. Instances now honour declared argument and
+      return types (`dunderResultType` in `PastaLean/PyGens/UseCases/ClassDef.lean`). Regression:
+      `example_scripts/commands/dunder_float_add.py`.
 - [x] **`scipy.integrate.odeint`** — implemented as a fixed-step RK4 integrator
       (`Libraries/scipy/ScipyDef.lean` `pyScipyOdeint`); `np.linspace` made polymorphic so
       integer bounds (`np.linspace(0, 100, n)`) work. A full ODE simulation now transpiles,
@@ -49,10 +50,13 @@ Listed here as eventual real-support targets.
 - [x] **f-string format specs `:.Nf`** — `f"{x:.2f}"` now lowers to `pyFormatSpec`/`pyFixedFloat`
       (`PastaLean/PyAPI/PyPrint.lean`); `node_visitor` captures a constant `format_spec`,
       `joinedInterpTerm` (CallExpr.lean) wraps the value. Other specs fall back to default render.
-- [x] **Auto-avoid Mathlib name clashes** — a runnable program (has `main`) is wrapped in
-      `namespace «_PyProgram»` with a root `main` forwarder (`src/transpile/driver.py`), so top-level defs
-      like `e`/`f`/`normalize` no longer collide ("ambiguous term"). Libraries (no `main`) stay
-      un-namespaced so cross-file imports still resolve.
+- [x] **Auto-avoid Mathlib name clashes** — every command-mode module (with or without `main`) is
+      wrapped in `namespace PastaLean.User.Root` (`src/transpile/driver.py`), so top-level defs like
+      `normalize`/`det` do not collide with Mathlib at `_root_`. Cross-file imports still resolve:
+      both files enter the same namespace, so after `import Other` a `from other import f` stays
+      unqualified. (PastaBench rewrites the placeholder to a per-problem namespace.) Regression:
+      `example_scripts/commands/mathlib_names_nolib.py`; `example_scripts/imports/mathlib_module.py`
+      plus `importer.py`.
 - [x] **numpy 2-D indexing** — `a[i,j]` / `a[:,j]` (column) / `a[i,:]` (row) on `List (List _)`
       (`PastaLean/PyGens/Core/Subscript.lean`, Tuple-slice branch).
 - [x] **Best-effort now degrades *backend* failures too.** Previously a `with` statement (which

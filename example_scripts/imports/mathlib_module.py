@@ -7,7 +7,18 @@
 def add(a, b):
     return a + b
 
-def scale(xs, factor):
+
+# Mathlib names: a library with no `main` still wraps in `PastaLean.User.Root`, so these do not
+# collide with Mathlib's `normalize`/`det`. A repo-level importer sharing that namespace can
+# `import Mathlib_module` and use the names unqualified; the CLI inlines the sibling instead.
+def normalize(xs: list[int]) -> list[int]:
+    return xs
+
+
+def det(n: int) -> int:
+    return n
+
+def scale(xs: list[int], factor: int) -> list[int]:
     return [x * factor for x in xs]
 
 PUBLIC_CONST = 42
