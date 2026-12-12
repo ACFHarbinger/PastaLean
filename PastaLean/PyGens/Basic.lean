@@ -145,10 +145,13 @@ def constantSyntax : (kind : SyntaxNodeKind) → Json →
         let falseStx := mkIdent ``false
         if b then `($trueStx) else `($falseStx)
     | .null =>
+        -- `_as_unit`: TypeInfer's `.none` is Lean `Unit`; emit `()` so a `Unit` parameter
+        -- (`__exit__`'s unused exception slots) unifies. Default `None` stays `Option.none`.
+        if json.getObjValAs? Bool "_as_unit" == .ok true then `(())
         -- In a boxed (`PyAny`) function, `None` is the dynamic `PyAny.none`, not `Option.none` — so a
         -- `return None` branch unifies with the other `PyAny` returns (`ite cond none <pyany>` would
         -- otherwise be `Option ?m` vs `PyAny`). Node/`Optional[C]` functions aren't boxed, so unaffected.
-        if ← getBoxReturnContext then `($(mkIdent ``PastaLean.PyAny.none))
+        else if ← getBoxReturnContext then `($(mkIdent ``PastaLean.PyAny.none))
         else `($(mkIdent ``none))
     | _ => throwError s!"Unsupported constant value: {value}"
   | _, _ => throwError s!"Unsupported syntax category for Constant node"

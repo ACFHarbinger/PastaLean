@@ -14,9 +14,11 @@ is downstream of that.
 
 **The choice.** PastaLean handles ints, floats, strings, lists, dicts, sets, tuples, loops,
 comprehensions, functions, classes, and exceptions — the "logic side of data science" and
-competitive-programming code. Dynamic and reflective Python (`yield`, `async`/`await`, `with`,
-walrus `:=`, `global`/`nonlocal`, monkey-patching, `eval`, most of the runtime stdlib like
-`os`/`random`/`threading`) is **out of scope by design**. Anything unsupported degrades to a
+competitive-programming code. Dynamic and reflective Python (`yield`, `async`/`await`,
+monkey-patching, `eval`, most of the runtime stdlib like `os`/`threading`) is **out of scope
+by design**. Walrus `:=`, `global`/`nonlocal`, and `with` (for classes that define
+`__enter__`/`__exit__`) now have real support — see `docs/syntax-gaps.md`. Anything still
+unsupported degrades to a
 single `pyUnsupported("<original source>")` placeholder (`PyAPI/Core.lean`), flagged by a linter,
 so the rest of the file still compiles. `--strict` turns those degradations into hard errors
 instead. The catalogue lives in `docs/syntax-gaps.md`.

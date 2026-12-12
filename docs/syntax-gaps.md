@@ -32,9 +32,9 @@ Listed here as eventual real-support targets.
 
 - [ ] generators / `yield`
 - [ ] `async def` / `await`
-- [ ] `with` statements (context managers)  *(now degrades — see Done below)*
-- [ ] walrus `:=` (`NamedExpr`)
-- [ ] `global` / `nonlocal`
+- [ ] `with` statements for modelled-library file objects (`open` / `json.load` of a file) —
+      the statement itself now lowers (see Done); `open` is still a foreign builtin.
+- [ ] walrus in a lambda (`lambda: (x := e)`) — the lambda would have to become a statement block.
 - [ ] foreign stdlib libs with no shim: `logging`, `os`, `sys`, `threading`, `csv`, `asyncio`.
       `json`, `datetime`, `collections`, `itertools`, `re`, `hashlib`, and `random` ship under
       `Libraries/` and are supported imports.
@@ -42,6 +42,20 @@ Listed here as eventual real-support targets.
 (`match` statements already work — not a gap.)
 
 ## Done
+- [x] **walrus `:=` (`NamedExpr`)** — hoisted when the expression runs once unconditionally;
+      `and`/`or` tests, `while (x := e)`, `if`-expression branches, and comprehensions unfold so
+      the assignment runs at its real (short-circuit / per-iteration) position
+      (`PastaLean/PyGens/Transform/Desugar.lean`). Both twins. A walrus in a lambda is still
+      refused.
+- [x] **`global` / `nonlocal`** — read-only `global` is a no-op (module-level Lean def);
+      mutating `global` is threaded through the module call graph like `nonlocal`
+      (`threadModuleGlobals`). Nested `nonlocal` already went through closure conversion.
+      A mutating `global` on a class method, or a top-level call (outside `main`) of a
+      function that mutates a global, is still a loud refusal.
+- [x] **`with` statements** — desugar to `mgr.__enter__()` + `try`/`finally mgr.__exit__(None,
+      None, None)` (`unfoldWith`). User / library classes that define those methods work.
+      File-like `open()` is still a missing builtin (see B).
+
 - [x] **`scipy.integrate.odeint`** — implemented as a fixed-step RK4 integrator
       (`Libraries/scipy/ScipyDef.lean` `pyScipyOdeint`); `np.linspace` made polymorphic so
       integer bounds (`np.linspace(0, 100, n)`) work. A full ODE simulation now transpiles,
