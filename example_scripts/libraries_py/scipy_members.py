@@ -1,7 +1,7 @@
 from scipy.special import comb, factorial, gamma
 from scipy import constants
 from scipy.stats import gmean
-from scipy.linalg import det, norm
+from scipy.linalg import det, inv, solve, norm
 
 
 def demo():
@@ -11,5 +11,7 @@ def demo():
     p = constants.pi
     m = gmean([1.0, 4.0, 16.0])
     d = det([[1.0, 2.0], [3.0, 4.0]])
+    i = inv([[1.0, 2.0], [3.0, 4.0]])
+    s = solve([[1.0, 2.0], [3.0, 4.0]], [[5.0], [6.0]])
     n = norm([3.0, 4.0])
-    return a
+    return a + d + i[0][0] + s[0][0] + n

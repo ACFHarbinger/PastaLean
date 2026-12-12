@@ -85,6 +85,9 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 
 ## Libraries
 
+- **numpy/scipy `lstsq` / `pinv`**: LU-based `det`/`inv`/`solve` (any square size) and rectangular
+  `lu` now ship; the next factorization consumers for DLT/homography are least squares and the
+  pseudoinverse (`A⁺` from SVD / normal equations).
 - **`zoneinfo`**: `ZoneInfo("America/New_York")` via `Std.Time`'s tz database. Needs `datetime`'s
   time zone to become "offset at an instant" (a `tzinfo` with rules), `utcoffset(dt)`/`tzname(dt)`
   taking the datetime, `fold` for ambiguous local times, and an opaque rules value in the provable twin.

@@ -187,6 +187,12 @@ namespace Libraries.numpy
 #guard_msgs in
 #eval pyNumpyInv [[1.0, 2.0], [3.0, 4.0]]
 
+#guard (pyNumpyDet [[2.0, 0.0, 1.0], [1.0, 3.0, 2.0], [1.0, 0.0, 2.0]] - 9.0).abs < 1e-10
+
+/-- info: [[-4.000000], [4.500000]] -/
+#guard_msgs in
+#eval pyNumpySolve [[1.0, 2.0], [3.0, 4.0]] [[5.0], [6.0]]
+
 -- ==================== Utility Tests ====================
 
 /-- info: [1.000000, 2.000000, 3.000000] -/
