@@ -95,6 +95,44 @@ partial def statementMayYieldValue (stmt : Json) : Bool :=
 def statementListMayYieldValue (bodyElems : Array Json) : Bool :=
   bodyElems.toList.any statementMayYieldValue
 
+/-- A statement that is only a `return`/`raise` (or an `if`/`try` of those). Lean's spliced
+`try`/`catch` observing infers `PUnit` when the try body is this shape (`try: return v`); a
+try that does work and then returns (lets, loops) elaborates spliced, which mvcgen needs. -/
+partial def statementIsExitOnly (stmt : Json) : Bool :=
+  match jsonNodeType? stmt with
+  | some "Return" | some "Raise" => true
+  | some "If" =>
+      match stmt.getObjValAs? (Array Json) "body", stmt.getObjValAs? (Array Json) "orelse" with
+      | .ok body, .ok orelse =>
+          !body.isEmpty && !orelse.isEmpty && body.all statementIsExitOnly && orelse.all statementIsExitOnly
+      | _, _ => false
+  | some "Try" =>
+      match stmt.getObjValAs? (Array Json) "body",
+          stmt.getObjValAs? (Array Json) "handlers",
+          stmt.getObjValAs? (Array Json) "orelse" with
+      | .ok body, .ok handlers, .ok orelse =>
+          (body ++ orelse).all statementIsExitOnly &&
+            handlers.all fun h =>
+              match h.getObjValAs? (Array Json) "body" with
+              | .ok hb => hb.all statementIsExitOnly
+              | _ => false
+      | _, _, _ => false
+  | _ => false
+
+/-- Nest this `try` as a `tryExceptTerm` so `return v` is `pure` of the inner `do`. -/
+def tryShouldNestAsTerm (json : Json) : Bool :=
+  jsonNodeType? json == some "Try" && statementDefinitelyReturns json &&
+    match json.getObjValAs? (Array Json) "body",
+        json.getObjValAs? (Array Json) "handlers",
+        json.getObjValAs? (Array Json) "orelse" with
+    | .ok body, .ok handlers, .ok orelse =>
+        (body ++ orelse).all statementIsExitOnly &&
+          handlers.all fun h =>
+            match h.getObjValAs? (Array Json) "body" with
+            | .ok hb => hb.all statementIsExitOnly
+            | _ => false
+    | _, _, _ => false
+
 /-- Whether any `except` handler's body may `return` a value. If a handler returns a value, the
 whole `try` expression has a non-`Unit` result type, so the `try` branch must also produce that
 type (even when the try-body itself only raises). -/
@@ -196,6 +234,7 @@ partial def tryBranchBodySyntax (bodyElems : Array Json) : PygenM (Array (TSynta
       -- A value-returning nested `try` becomes an inner PyExcept term (it yields a value); a
       -- non-returning one is spliced inline via its `doElem` form, so a `let mut` assigned inside it
       -- and used later in the enclosing body stays mutable (a nested `do` term would freeze it).
+      -- Nesting also avoids Lean's `try try … catch … catch …` parse (outer catch attaches wrongly).
       if jsonNodeType? elem == some "Try" && statementDefinitelyReturns elem then
         let nestedTry ← tryExceptTerm elem
         `(doElem| $nestedTry:term)
@@ -207,9 +246,12 @@ partial def tryBranchBodySyntax (bodyElems : Array Json) : PygenM (Array (TSynta
       break
   return bodyStxArray
 
-/-- Lower a Python `try` block to an inner `PyExcept` term so it can be reused in both
-statement position and nested-expression-like contexts. -/
-partial def tryExceptTerm (json : Json) : PygenM (TSyntax `term) := do
+/-- Lower a Python `try` block to an inner exception-monad term so it can be reused in both
+statement position and nested-expression-like contexts. `ascribeMonad` pins `PyProofM` /
+`PyExceptId` / `PyExcept` when the term is a standalone expression; a `doElem` in an enclosing
+`do` (mvcgen's `ExceptT … Id`, a `PyProofM` function body) omits it so the inner `return`s stay
+`pure` of that same monad. -/
+partial def tryExceptTerm (json : Json) (ascribeMonad : Bool := true) : PygenM (TSyntax `term) := do
   let .ok bodyElems := json.getObjValAs? (Array Json) "body" | throwError
     s!"Try node does not have a 'body' field or it is not a JSON array: {json}"
   let .ok handlersElems := json.getObjValAs? (Array Json) "handlers" | throwError
@@ -242,10 +284,6 @@ partial def tryExceptTerm (json : Json) : PygenM (TSyntax `term) := do
       pure (mkIdent ``PastaLean.PyExceptId)
     else
       pure (mkIdent ``PastaLean.PyExcept)
-  let bodyYieldsValue :=
-    statementListMayYieldValue (bodyElems ++ orelseElems)
-      || handlersListMayYieldValue handlersElems
-  let _ := bodyYieldsValue
   let tryBranchElems : Array (TSyntax `doElem) ←
     if needsIO && !useProofMonad then do
       -- Run mode with IO: wrap each `(← io)` await with captureIOErrors and splice the body
@@ -254,22 +292,24 @@ partial def tryExceptTerm (json : Json) : PygenM (TSyntax `term) := do
     else
       -- Proof mode (pyInputProof self-converts IO errors) or no IO: splice directly.
       pure innerBodyElems
-  if finalbodyElems.isEmpty then
-    `(((do
+  let core ←
+    if finalbodyElems.isEmpty then
+      `(do
           try
             $[$tryBranchElems:doElem]*
           catch $catchIdent =>
-            $catchBody:doElem) : $exceptIdent _))
-  else
-    let finalElems ← tryBranchBodySyntax finalbodyElems
-    let finalBlock ← sequenceDoElems finalElems (← noopDoElemSyntax)
-    `(((do
+            $catchBody:doElem)
+    else
+      let finalElems ← tryBranchBodySyntax finalbodyElems
+      let finalBlock ← sequenceDoElems finalElems (← noopDoElemSyntax)
+      `(do
           try
             $[$tryBranchElems:doElem]*
           catch $catchIdent =>
             $catchBody:doElem
           finally
-            $finalBlock:doElem) : $exceptIdent _))
+            $finalBlock:doElem)
+  if ascribeMonad then `(($core : $exceptIdent _)) else pure core
 
 end
 
@@ -318,6 +358,15 @@ def trySyntax : (kind : SyntaxNodeKind) → Json →
             -- rebound to a fresh `'rbN` name scoped inside the `try`.
             if ann?.any (fun t => t.getObjValAs? String "id" == .ok "PyAny") then
               setPyAnySlot nm.toName true
+        -- A try whose every path `return`s: emit it as a nested exception-monad term
+        -- (`tryExceptTerm`). Lean's `try`/`catch` observes the body; a pure `return v` inside
+        -- the spliced `try` leaves `pure a✝ : PUnit` against the value type (`ℤ`). Nesting
+        -- makes those `return`s `pure` of the inner `do`, matching nested returning tries.
+        if tryShouldNestAsTerm json then
+          let t ← tryExceptTerm json (ascribeMonad := false)
+          let elem ← `(doElem| $t:term)
+          if hoistDecls.isEmpty then return elem
+          else return ⟨mkNullNode ((hoistDecls.push elem).map TSyntax.raw)⟩
         let bodyAndElse ← tryBranchBodySyntax (bodyElems ++ orelseElems)
         -- Splice body statements straight into `captureIOErrors (do …)` (no nested `do (do …)`).
         let noopElem ← noopDoElemSyntax
@@ -329,10 +378,6 @@ def trySyntax : (kind : SyntaxNodeKind) → Json →
         -- In run mode with IO, wrap with captureIOErrors to convert IO.Error to PyException.
         let needsIO := bodyNeedsIOMonad (bodyElems ++ orelseElems)
         let useProofMonad ← shouldUseProofMonad
-        let bodyYieldsValue :=
-          statementListMayYieldValue (bodyElems ++ orelseElems)
-            || handlersListMayYieldValue handlersElems
-        let _ := bodyYieldsValue
         let tryBranchElems : Array (TSyntax `doElem) ←
           if needsIO && !useProofMonad then do
             -- Run mode with IO: wrap each `(← io)` await with captureIOErrors and splice directly,
