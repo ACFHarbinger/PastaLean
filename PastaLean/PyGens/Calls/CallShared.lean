@@ -11,6 +11,24 @@ namespace PastaLean
 /-- Keyword-argument object in Python call JSON. -/
 abbrev PyKeywordArgs := Std.TreeMap.Raw String Json compare
 
+/-- An `Optional` receiver TypeInfer marked `_unwrap_opt` (method/field access on `self._tz` after
+`if self._tz is not None:`): the payload. The default is unobserved when the program has already
+tested the tag; without this, `_receiver_class` dispatch passes the `Option` as `self`. -/
+def unwrapOptReceiver (funcJson : Json) (recv : TSyntax `term) : PygenM (TSyntax `term) := do
+  if funcJson.getObjValAs? Bool "_unwrap_opt" == .ok true then
+    `((($recv).getD default))
+  else
+    pure recv
+
+/-- Field/method projection. Parenthesize a non-atomic receiver so `Clock.new.name` is
+`(Clock.new).name` rather than the unknown constant `Clock.new.name`. A simple ident (`self`,
+`timezone`) stays `self.attr` / `timezone.utc` so type-namespace projection still works. -/
+def fieldProj (recv : TSyntax `term) (attr : TSyntax `ident) : PygenM (TSyntax `term) :=
+  if recv.raw.isIdent && recv.raw.getId.isAtomic then
+    `($recv.$attr)
+  else
+    `(($recv).$attr)
+
 /-- The Lean type of a `PyType`, with `float` resolved against the current numeric mode. -/
 def pyTypeSyntax? (t : TypeInfer.PyType) : PygenM (Option (TSyntax `term)) := do
   let floatTy : TSyntax `term ← match ← getNumericMode with

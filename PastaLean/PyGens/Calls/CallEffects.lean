@@ -4,6 +4,7 @@ import PastaLean.PyGens.Basic
 import PastaLean.PyGens.Attributes
 import PastaLean.PyGens.Core.Subscript
 import PastaLean.PyGens.Core.Utils
+import PastaLean.PyGens.Calls.CallShared
 
 open Lean Meta Elab Term Qq Std
 
@@ -65,34 +66,40 @@ def buildPrintArgsList (argsArray : Array Json) (resolvedArgs : Array (TSyntax `
 
 /-- Local copy of the exception-effect probe so call lowering can avoid cyclic imports. -/
 partial def basicJsonUsesExceptionEffect (json : Json) : Bool :=
-  let directMatches :=
-    match json.getObjValAs? String "effect_mode" with
-    | .ok "except" => true
-    | _ =>
-        match json.getObjValAs? String "node_type" with
-        | .ok nodeType => nodeType == "Try" || nodeType == "Raise"
-        | .error _ => false
-  if directMatches then
-    true
+  if jsonIsNestedCallable json then
+    json.getObjValAs? String "effect_mode" == .ok "except"
   else
-    match json with
-    | .arr elems => elems.toList.any basicJsonUsesExceptionEffect
-    | .obj fields => fields.toList.any (fun (_, value) => basicJsonUsesExceptionEffect value)
-    | _ => false
+    let directMatches :=
+      match json.getObjValAs? String "effect_mode" with
+      | .ok "except" => true
+      | _ =>
+          match json.getObjValAs? String "node_type" with
+          | .ok nodeType => nodeType == "Try" || nodeType == "Raise"
+          | .error _ => false
+    if directMatches then
+      true
+    else
+      match json with
+      | .arr elems => elems.toList.any basicJsonUsesExceptionEffect
+      | .obj fields => fields.toList.any (fun (_, value) => basicJsonUsesExceptionEffect value)
+      | _ => false
 
 /-- Local copy of the IO-effect probe so calls can lift nested `input(...)` / `print(...)`. -/
 partial def basicJsonUsesIOEffect (json : Json) : Bool :=
-  let directMatches :=
-    match json.getObjValAs? String "effect_mode" with
-    | .ok "io" => true
-    | _ => false
-  if directMatches then
-    true
+  if jsonIsNestedCallable json then
+    json.getObjValAs? String "effect_mode" == .ok "io"
   else
-    match json with
-    | .arr elems => elems.toList.any basicJsonUsesIOEffect
-    | .obj fields => fields.toList.any (fun (_, value) => basicJsonUsesIOEffect value)
-    | _ => false
+    let directMatches :=
+      match json.getObjValAs? String "effect_mode" with
+      | .ok "io" => true
+      | _ => false
+    if directMatches then
+      true
+    else
+      match json with
+      | .arr elems => elems.toList.any basicJsonUsesIOEffect
+      | .obj fields => fields.toList.any (fun (_, value) => basicJsonUsesIOEffect value)
+      | _ => false
 
 /-- Detect whether a JSON subtree contains any translated monadic effect. -/
 def basicJsonUsesMonadicEffect (json : Json) : Bool :=
@@ -208,6 +215,7 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
                 inlineEffectfulTerm valueJson
               else
                 getCode valueJson `term
+            let receiverTerm ← unwrapOptReceiver funcJson receiverTerm
             match (if heap then (json.getObjValAs? String "_receiver_class").toOption else none) with
             | some cls =>
                 -- Heap method call `recv.m(args)` → `(← C.m recv args)`.
@@ -257,6 +265,21 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
               else
                 getCode kwValueJson `term
             named := named.push (kwName.toName, kwValueCode)
+          -- A 0-arg `lambda: …` / local thunk is `fun () ↦ …`; apply it to `Unit`.
+          if argsArray.isEmpty && keyWordsMap.isEmpty then
+            match funcJson.getObjValAs? String "node_type" with
+            | .ok "Lambda" | .ok "Call" =>
+                inlineArgs := inlineArgs.push (← `(()))
+            | .ok "Name" =>
+                match funcJson.getObjValAs? String "id" with
+                | .ok nm =>
+                    let isCtor := (json.getObjValAs? String "_class_ctor").toOption.isSome
+                    let isUserFn := (← userNamesRef.get).contains nm
+                    let isBuiltin := (← builtinMappedName? nm).isSome
+                    if !isCtor && !isUserFn && !isBuiltin then
+                      inlineArgs := inlineArgs.push (← `(()))
+                | _ => pure ()
+            | _ => pure ()
           let t ← mkAppNamed funcTerm inlineArgs named
           -- Await when this call is itself an effectful action: a `_heap_call`/ctor/method (flagged
           -- above) OR any call the effect analysis stamped (`effect_mode` set to whichever monad it
@@ -337,7 +360,7 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
         s!"Attribute node missing 'attr' field: {json}"
       if (json.getObjValAs? String "library_module").isOk then return ← getCode json `term
       let recv ← inlineEffectfulTerm valueJson
-      `($recv.$(mkIdent attr.toName):ident)
+      fieldProj recv (mkIdent attr.toName)
   | "Subscript" => do
       -- `foo()[i]` where `foo()` is `IO _`: inline the awaited container into the index
       -- position so the subscript runs on the value, not on a raw `IO _`.

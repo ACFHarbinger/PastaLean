@@ -2,6 +2,7 @@ import PastaLean.Imports
 import PastaLean.Codegen
 import PastaLean.PyGens.Basic
 import PastaLean.PyGens.Attributes
+import PastaLean.PyGens.Core.Utils
 import PastaLean.PyGens.Calls.CallEffects
 import PastaLean.PyGens.Calls.CallShared
 import PastaLean.PyGens.Calls.SpecialCalls
@@ -12,34 +13,40 @@ namespace PastaLean
 
 /-- Local effect probe for early string-lowering code, before the general call helpers below. -/
 partial def stringJsonUsesExceptionEffect (json : Json) : Bool :=
-  let directMatches :=
-    match json.getObjValAs? String "effect_mode" with
-    | .ok "except" => true
-    | _ =>
-        match json.getObjValAs? String "node_type" with
-        | .ok nodeType => nodeType == "Try" || nodeType == "Raise"
-        | .error _ => false
-  if directMatches then
-    true
+  if jsonIsNestedCallable json then
+    json.getObjValAs? String "effect_mode" == .ok "except"
   else
-    match json with
-    | .arr elems => elems.toList.any stringJsonUsesExceptionEffect
-    | .obj fields => fields.toList.any (fun (_, value) => stringJsonUsesExceptionEffect value)
-    | _ => false
+    let directMatches :=
+      match json.getObjValAs? String "effect_mode" with
+      | .ok "except" => true
+      | _ =>
+          match json.getObjValAs? String "node_type" with
+          | .ok nodeType => nodeType == "Try" || nodeType == "Raise"
+          | .error _ => false
+    if directMatches then
+      true
+    else
+      match json with
+      | .arr elems => elems.toList.any stringJsonUsesExceptionEffect
+      | .obj fields => fields.toList.any (fun (_, value) => stringJsonUsesExceptionEffect value)
+      | _ => false
 
 /-- Local effect probe for `IO`-bearing string pieces such as `input()` inside f-strings. -/
 partial def stringJsonUsesIOEffect (json : Json) : Bool :=
-  let directMatches :=
-    match json.getObjValAs? String "effect_mode" with
-    | .ok "io" => true
-    | _ => false
-  if directMatches then
-    true
+  if jsonIsNestedCallable json then
+    json.getObjValAs? String "effect_mode" == .ok "io"
   else
-    match json with
-    | .arr elems => elems.toList.any stringJsonUsesIOEffect
-    | .obj fields => fields.toList.any (fun (_, value) => stringJsonUsesIOEffect value)
-    | _ => false
+    let directMatches :=
+      match json.getObjValAs? String "effect_mode" with
+      | .ok "io" => true
+      | _ => false
+    if directMatches then
+      true
+    else
+      match json with
+      | .arr elems => elems.toList.any stringJsonUsesIOEffect
+      | .obj fields => fields.toList.any (fun (_, value) => stringJsonUsesIOEffect value)
+      | _ => false
 
 /-- Detect whether an early string subtree contains any translated monadic effect. -/
 def stringJsonUsesMonadicEffect (json : Json) : Bool :=
@@ -535,7 +542,7 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
           if (json.getObjValAs? Bool "_is_mutator").toOption.getD false && !heap then
             throwError s!"Mutating method '{attr}' cannot be used as an expression under value \
               semantics; call it as a statement on its own line."
-          let valCode ← codeOf valueJson
+          let valCode ← unwrapOptReceiver funcJson (← codeOf valueJson)
           let attrId := mkIdent attr.toName
           -- Non-heap: dispatch via Lean DOT-NOTATION `recv.attr args` (not `Cls.attr recv args`), which
           -- resolves `attr` in the receiver's structure namespace and WALKS `extends`, so an inherited
@@ -549,13 +556,13 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
             let recv := resolved[0]!
             let args := resolved.extract 1 resolved.size
             let named ← keyWordsMap.toList.toArray.mapM fun (n, v) => do return (n.toName, ← getCode v `term)
-            mkAppNamed (← `($recv.$attrId)) args named
+            mkAppNamed (← fieldProj recv attrId) args named
           -- Under `--heap`, `C.m recv args : HeapM Val ret` — await it inline (the `←` lifts into the
           -- enclosing method/function `do`-block).
           if heap then
             -- Inline any IO await in the receiver/args (`recv.m(int(input()))`) so it lifts into the
             -- enclosing do-block rather than being spliced as a raw `IO _` action into a value position.
-            let recvCode ← inlineEffectfulTerm valueJson
+            let recvCode ← unwrapOptReceiver funcJson (← inlineEffectfulTerm valueJson)
             let inlineArgs ← argsArray.mapM inlineEffectfulTerm
             let mut t ← `($methodIdent $recvCode $inlineArgs*)
             for (kwName, kwValueJson) in keyWordsMap.toList do
@@ -606,7 +613,7 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
           throwError "pop() returns a value *and* mutates its receiver; it is only supported as \
             a direct assignment `x = container.pop(...)`, not as a sub-expression."
 
-        let valCode ← getCode valueJson `term
+        let valCode ← unwrapOptReceiver funcJson (← getCode valueJson `term)
         allArgs := allArgs.push valCode
         allArgJsons := allArgJsons.push valueJson
 
@@ -637,7 +644,7 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
                 -- A method of a library object (`pattern.fullmatch(s)`, `m.group(1)`): Lean's dot
                 -- notation resolves it in the receiver's type namespace.
                 let named ← keyWordsMap.toList.toArray.mapM fun (n, v) => do return (n.toName, ← getCode v `term)
-                return ← mkAppNamed (← `($valCode.$(mkIdent attr.toName):ident)) argsCodes named
+                return ← mkAppNamed (← fieldProj valCode (mkIdent attr.toName)) argsCodes named
       else
         -- Inside a memoized function's body, a recursive self-call lowers to the monadic `StateM`
         -- worker `(← fooMemo'rn args)`, so the recursion threads the shared cache. Do-notation hoists
@@ -899,7 +906,8 @@ def callSyntaxTerm (json : Json) : PygenM (TSyntax `term) := do
           if !isCtor && !isUserFn && !isBuiltin then allArgs := allArgs.push (← `(()))
       -- `expr()` where `expr` is itself a call (`make_counter()()`, `build(a,b)()`) applies the
       -- 0-arg closure `expr` returned — that closure is a `fun () ↦ …` thunk, so pass it `Unit`.
-      | .ok "Call", _ => allArgs := allArgs.push (← `(()))
+      -- Same for an inline `lambda: …` (also a `fun () ↦ …` thunk).
+      | .ok "Call", _ | .ok "Lambda", _ => allArgs := allArgs.push (← `(()))
       | _, _ => pure ()
 
     -- A `key=` callback routes to the member's declared keyed shim variant (`Behaviour.keyedVariant`),
@@ -1000,7 +1008,7 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
           if ← getHeapMode then
             -- Inline any IO await in the receiver/args (`recv.m(int(input()))`) so it lifts into the
             -- enclosing do-block rather than being spliced as a raw `IO _` action into a value position.
-            let valCode ← inlineEffectfulTerm valueJson
+            let valCode ← unwrapOptReceiver funcJson (← inlineEffectfulTerm valueJson)
             let inlineArgs ← argsArray.mapM inlineEffectfulTerm
             let mut t ← `($methodIdent $valCode $inlineArgs*)
             for (kwName, kwValueJson) in keyWordsMap.toList do
@@ -1022,8 +1030,9 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
             else
               throwError s!"Mutating method '{attr}' on a non-variable receiver is not supported \
                 under value semantics."
-          let valCode ← if basicJsonUsesMonadicEffect valueJson && !basicJsonUsesIOEffect json
-            then inlineEffectfulTerm valueJson else getCode valueJson `term
+          let valCode ← unwrapOptReceiver funcJson
+            (← if basicJsonUsesMonadicEffect valueJson && !basicJsonUsesIOEffect json
+              then inlineEffectfulTerm valueJson else getCode valueJson `term)
           let allJsons := #[valueJson] ++ argsArray
           let allCodes := #[valCode] ++ argsCodes
           let build : Array (TSyntax `term) → PygenM (TSyntax `term) := fun resolved => do
@@ -1112,7 +1121,7 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
           | keyOpt, revOpt =>
               return ← mutatingMethodDoElem valueJson (fun recv => sortWithKeyTerm keyOpt revOpt recv)
 
-        let valCode ← getCode valueJson `term
+        let valCode ← unwrapOptReceiver funcJson (← getCode valueJson `term)
         allArgs := allArgs.push valCode
         allArgJsons := allArgJsons.push valueJson
 
@@ -1155,9 +1164,9 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
                   funcIdent := mkIdent (Name.mkStr (← suffixIfUserName cls).toName attr)
             | none =>
                 -- A library object's method as a statement: resolved by dot notation (see the term path).
-                let valCode ← getCode valueJson `term
+                let valCode ← unwrapOptReceiver funcJson (← getCode valueJson `term)
                 let named ← keyWordsMap.toList.toArray.mapM fun (n, v) => do return (n.toName, ← getCode v `term)
-                let t ← mkAppNamed (← `($valCode.$(mkIdent attr.toName):ident)) argsCodes named
+                let t ← mkAppNamed (← fieldProj valCode (mkIdent attr.toName)) argsCodes named
                 return ← if basicJsonUsesMonadicEffect json then `(doElem| let _ ← $t:term)
                   else `(doElem| let _ := $t)
       else
@@ -1331,7 +1340,8 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
           if !isCtor && !isUserFn && !isBuiltin then allArgs := allArgs.push (← `(()))
       -- `expr()` where `expr` is itself a call (`make_counter()()`, `build(a,b)()`) applies the
       -- 0-arg closure `expr` returned — that closure is a `fun () ↦ …` thunk, so pass it `Unit`.
-      | .ok "Call", _ => allArgs := allArgs.push (← `(()))
+      -- Same for an inline `lambda: …` (also a `fun () ↦ …` thunk).
+      | .ok "Call", _ | .ok "Lambda", _ => allArgs := allArgs.push (← `(()))
       | _, _ => pure ()
 
     -- A `key=` callback routes to the member's declared keyed shim variant (`Behaviour.keyedVariant`),
@@ -1433,9 +1443,9 @@ def attributeSyntax : (kind : SyntaxNodeKind) → Json →
           if ← getHeapMode then
             `((← (($valueCode).elim (pure default) (fun __r => __r ~> $attrId))))
           else
-            `((($valueCode).getD default).$attrId)
+            fieldProj (← `(($valueCode).getD default)) attrId
         else
-          `($valueCode.$attrId)
+          fieldProj valueCode attrId
   | `ident, json => do
     match ← jsonLibraryMappedName? json with
     | some leanName =>

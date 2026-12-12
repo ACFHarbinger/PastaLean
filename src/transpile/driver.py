@@ -56,6 +56,10 @@ _BEST_EFFORT = False
 # backend suffixes in a twin (so `foo'rn` calls `bar'rn`, builds `CNN'rn`).
 _RUN_SUFFIX = ""
 _USER_NAMES = []
+# User-exception parents for the module being translated (`class MyError(ValueError)` →
+# `["MyError", "ValueError"]`). Sent on every backend request so `except` matching walks the
+# program's own hierarchy without leaking across files in a warm PALC process.
+_EXCEPTION_PARENTS = []
 
 # Opt-in reference semantics (`--heap`): when True, class instances and mutable containers become
 # heap-allocated refs (real Python aliasing) via the heap monad, instead of value semantics. Set per
@@ -326,6 +330,295 @@ def _is_raising_library_call(func):
         isinstance(func, dict)
         and f"{func.get('library_module')}.{func.get('library_member')}" in _RAISING_LIBRARY_MEMBERS
     )
+
+
+# Builtin exception class names, matching `pyExcParent` in `PastaLean/PyAPI/Core.lean` plus the
+# two roots. A `ClassDef` whose bases (transitively) hit this set is an exception class, not a
+# Lean `structure`.
+_BUILTIN_EXCEPTIONS = {
+    "BaseException", "Exception", "KeyboardInterrupt", "SystemExit", "GeneratorExit",
+    "ArithmeticError", "AssertionError", "AttributeError", "EOFError", "ImportError",
+    "LookupError", "NameError", "OSError", "RuntimeError", "StopIteration", "TypeError",
+    "ValueError", "ZeroDivisionError", "OverflowError", "FloatingPointError",
+    "IndexError", "KeyError", "ModuleNotFoundError", "RecursionError", "NotImplementedError",
+    "UnboundLocalError", "FileNotFoundError", "PermissionError", "TimeoutError",
+    "UnicodeError", "JSONDecodeError", "PatternError", "UnicodeDecodeError", "UnicodeEncodeError",
+}
+
+
+def mark_exception_classes(module_json):
+    """Stamp `_exception_class` / `_exception_parent` on `class MyError(ValueError)` and subclasses."""
+    if not (isinstance(module_json, dict) and module_json.get("node_type") == "Module"):
+        return
+    known = set(_BUILTIN_EXCEPTIONS)
+    body = module_json.get("body") or []
+    changed = True
+    while changed:
+        changed = False
+        for s in body:
+            if not isinstance(s, dict) or s.get("node_type") != "ClassDef":
+                continue
+            name = s.get("name")
+            if s.get("_exception_class"):
+                if isinstance(name, str):
+                    known.add(name)
+                continue
+            bases = [b.get("id") for b in (s.get("bases") or []) if isinstance(b, dict)]
+            parent = next((b for b in bases if b in known), None)
+            if parent is not None:
+                s["_exception_class"] = True
+                s["_exception_parent"] = parent
+                if isinstance(name, str):
+                    known.add(name)
+                changed = True
+    _stamp_none_default_field_annotations(module_json)
+
+
+def collect_exception_parents(node):
+    """`[[child, parent], …]` from `_exception_class` ClassDefs, first-seen child wins."""
+    out = []
+    seen = set()
+
+    def walk(n):
+        if isinstance(n, list):
+            for x in n:
+                walk(x)
+            return
+        if not isinstance(n, dict):
+            return
+        if n.get("node_type") == "ClassDef" and n.get("_exception_class"):
+            name, parent = n.get("name"), n.get("_exception_parent")
+            if isinstance(name, str) and isinstance(parent, str) and name not in seen:
+                seen.add(name)
+                out.append([name, parent])
+        for v in n.values():
+            walk(v)
+
+    walk(node)
+    return out
+
+
+def _annotation_is_optional(ann):
+    """`Optional[T]`, `Union[T, None]`, or `T | None`."""
+    if not isinstance(ann, dict):
+        return False
+    nt = ann.get("node_type")
+    if nt == "Subscript":
+        val = ann.get("value")
+        return isinstance(val, dict) and val.get("id") in {"Optional", "Union"}
+    if nt == "BinOp" and ann.get("op") in {"bit_or", "BitOr", "|"}:
+        return _is_none_annotation(ann.get("left")) or _is_none_annotation(ann.get("right"))
+    return False
+
+
+def _as_optional_annotation(ann):
+    """Wrap `T` as `Optional[T]` unless it already is."""
+    if _annotation_is_optional(ann):
+        return ann
+    return {
+        "node_type": "Subscript",
+        "value": {"node_type": "Name", "id": "Optional"},
+        "slice": ann,
+    }
+
+
+def _stamp_none_default_field_annotations(module_json):
+    """`self._tz = tz` with `tz: TZ = None`: the Python idiom is `Optional[TZ]`. Stamp the param
+    and the field so ClassDef emits `tz : Option TZ := none` rather than `tz : TZ := Option.none`,
+    and so TypeInfer can unwrap `self._tz.f()` after `if self._tz is not None:`."""
+    if not (isinstance(module_json, dict) and module_json.get("node_type") == "Module"):
+        return
+    for s in module_json.get("body") or []:
+        if not isinstance(s, dict) or s.get("node_type") != "ClassDef":
+            continue
+        init = next((m for m in (s.get("methods") or []) if isinstance(m, dict) and m.get("name") == "__init__"), None)
+        if init is None:
+            continue
+        args = ((init.get("args") or {}).get("args") or [])
+        defaults = (init.get("args") or {}).get("defaults") or []
+        offset = len(args) - len(defaults)
+        none_params = {}
+        for i, arg in enumerate(args):
+            if i < offset or not isinstance(arg, dict):
+                continue
+            d = defaults[i - offset]
+            if not (isinstance(d, dict) and d.get("node_type") == "Constant" and d.get("value") is None):
+                continue
+            ann = arg.get("annotation")
+            if isinstance(ann, dict) and not (ann.get("node_type") == "Constant" and ann.get("value") is None):
+                opt = _as_optional_annotation(ann)
+                arg["annotation"] = opt
+                none_params[arg.get("arg")] = opt
+        for field in s.get("fields") or []:
+            if not isinstance(field, dict):
+                continue
+            init_v = field.get("init")
+            pid = init_v.get("id") if isinstance(init_v, dict) and init_v.get("node_type") == "Name" else None
+            ann = none_params.get(pid)
+            if ann is None:
+                continue
+            existing = field.get("annotation")
+            if not existing or not _annotation_is_optional(existing):
+                field["annotation"] = ann
+
+
+def _json_uses_exception_effect(node):
+    """Whether a JSON subtree raises, matching Lean `jsonUsesExceptionEffect` plus raising library calls."""
+    if isinstance(node, list):
+        return any(_json_uses_exception_effect(x) for x in node)
+    if not isinstance(node, dict):
+        return False
+    # A lambda is a value; its body raises when called, not when constructed.
+    if node.get("node_type") == "Lambda":
+        return node.get("effect_mode") == "except"
+    if node.get("effect_mode") == "except":
+        return True
+    if node.get("node_type") in {"Try", "Raise"}:
+        return True
+    if node.get("node_type") == "Call" and _is_raising_library_call(node.get("func")):
+        return True
+    return any(_json_uses_exception_effect(v) for v in node.values())
+
+
+def _annotation_is_list(ann):
+    """A `list` / `List` / `list[T]` annotation node."""
+    if not isinstance(ann, dict):
+        return False
+    nt = ann.get("node_type")
+    if nt == "Name":
+        return ann.get("id") in {"list", "List"}
+    if nt == "Subscript":
+        val = ann.get("value")
+        return isinstance(val, dict) and val.get("id") in {"list", "List"}
+    if nt == "Tuple":
+        return any(_annotation_is_list(e) for e in (ann.get("elts") or []))
+    return False
+
+
+def _annotation_is_optional_list(ann):
+    """`Optional[list[T]]`, `Optional[List[T]]`, or `list[T] | None`."""
+    if not isinstance(ann, dict):
+        return False
+    nt = ann.get("node_type")
+    if nt == "Subscript":
+        val = ann.get("value")
+        name = val.get("id") if isinstance(val, dict) else None
+        if name in {"Optional", "Union"}:
+            return _annotation_is_list(ann.get("slice"))
+        return False
+    if nt == "BinOp" and ann.get("op") in {"bit_or", "BitOr", "|"}:
+        return (
+            (_annotation_is_list(ann.get("left")) and _is_none_annotation(ann.get("right")))
+            or (_annotation_is_list(ann.get("right")) and _is_none_annotation(ann.get("left")))
+        )
+    return False
+
+
+def _is_none_annotation(ann):
+    return isinstance(ann, dict) and (
+        (ann.get("node_type") == "Constant" and ann.get("value") is None)
+        or (ann.get("node_type") == "Name" and ann.get("id") in {"None", "NoneType"})
+    )
+
+
+def stamp_optional_list_args(module_json):
+    """A list literal at an `Optional[list]` parameter (`count([])`): stamp `_wrap_some` so codegen
+    emits `some []`. Lean will not coerce `[] : List ?α` to `Option (List Int)` — the element
+    metavariable never unifies through `Coe`."""
+    if not isinstance(module_json, dict):
+        return
+    funcs = {}
+
+    def collect(node):
+        if isinstance(node, list):
+            for x in node:
+                collect(x)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("node_type") == "FunctionDef" and isinstance(node.get("name"), str):
+            args = ((node.get("args") or {}).get("args") or [])
+            # Skip `self`/`cls` so a method's first real parameter aligns with the call's args.
+            start = 1 if args and isinstance(args[0], dict) and args[0].get("arg") in {"self", "cls"} else 0
+            funcs[node["name"]] = args[start:]
+        for v in node.values():
+            collect(v)
+
+    def walk(node):
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("node_type") == "Call":
+            func = node.get("func") or {}
+            params = funcs.get(func.get("id")) if isinstance(func, dict) and func.get("node_type") == "Name" else None
+            if params is not None:
+                for i, arg in enumerate(node.get("args") or []):
+                    if not isinstance(arg, dict) or arg.get("node_type") != "List":
+                        continue
+                    if i < len(params) and _annotation_is_optional_list(params[i].get("annotation")):
+                        arg["_wrap_some"] = True
+        for v in node.values():
+            walk(v)
+
+    collect(module_json)
+    walk(module_json)
+
+
+def _lambda_body_raises(lam):
+    return isinstance(lam, dict) and lam.get("node_type") == "Lambda" and _json_uses_exception_effect(lam.get("body"))
+
+
+def annotate_lambda_exception_effects(module_json):
+    """Calls of a lambda whose body raises are actions. The lambda *value* stays a function
+    (`Unit → PyExcept _`); stamping `effect_mode` on the Lambda itself would await creating it."""
+    if not isinstance(module_json, dict):
+        return
+
+    def collect_bound(node, names):
+        if isinstance(node, list):
+            for x in node:
+                collect_bound(x, names)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("node_type") == "Assign":
+            target = node.get("target")
+            value = node.get("value")
+            if (isinstance(target, dict) and target.get("node_type") == "Name"
+                    and _lambda_body_raises(value)):
+                names.add(target.get("id"))
+        for v in node.values():
+            collect_bound(v, names)
+
+    def stamp_calls(node, names):
+        changed = False
+        if isinstance(node, list):
+            for x in node:
+                changed = stamp_calls(x, names) or changed
+            return changed
+        if not isinstance(node, dict):
+            return False
+        if node.get("node_type") == "Call" and node.get("effect_mode") != "except":
+            func = node.get("func")
+            if isinstance(func, dict):
+                if _lambda_body_raises(func):
+                    node["effect_mode"] = "except"
+                    changed = True
+                elif func.get("node_type") == "Name" and func.get("id") in names:
+                    node["effect_mode"] = "except"
+                    changed = True
+        for v in node.values():
+            changed = stamp_calls(v, names) or changed
+        return changed
+
+    names = set()
+    changed = True
+    while changed:
+        collect_bound(module_json, names)
+        changed = stamp_calls(module_json, names)
 
 
 def _is_io_effectful_library_call(func):
@@ -1936,6 +2229,7 @@ def translate_to_json(source_code, filepath=None, best_effort=False, infer_only=
             logger.warning("  unsupported: %s", src)
     rename_reserved_shadows(data)
     annotate_library_imports(data)          # inference reads library_module/member
+    mark_exception_classes(data)
     if not infer_only:
         annotate_exception_effects(data)    # codegen effects only — the inferTypes task ignores them
         annotate_io_effects(data)
@@ -1964,6 +2258,7 @@ def invoke_lean_backend(ast_json, target, check=True, client=None):
             numeric_mode=_NUMERIC_MODE,
             run_suffix=_RUN_SUFFIX,
             user_names=_USER_NAMES,
+            exception_parents=_EXCEPTION_PARENTS,
             best_effort=_BEST_EFFORT,
             heap=_HEAP_MODE,
         )
@@ -2157,7 +2452,7 @@ def _collect_class_table(body):
     a single base class's members into each subclass (so inherited methods dispatch correctly)."""
     table = {}
     for s in body:
-        if isinstance(s, dict) and s.get("node_type") == "ClassDef":
+        if isinstance(s, dict) and s.get("node_type") == "ClassDef" and not s.get("_exception_class"):
             table[s["name"]] = {
                 "methods": set(m.get("name") for m in s.get("methods", [])),
                 "mutators": set(s.get("mutators", [])),
@@ -2513,10 +2808,10 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
 
     `client` is the `LeanBackendClient` to translate through; defaults to the process-wide one. Pass
     an explicit client to reuse a single warm Lean process across many files."""
-    global _NUMERIC_MODE, _RUN_SUFFIX, _USER_NAMES, _BEST_EFFORT, _HEAP_MODE
+    global _NUMERIC_MODE, _RUN_SUFFIX, _USER_NAMES, _EXCEPTION_PARENTS, _BEST_EFFORT, _HEAP_MODE
     _NUMERIC_MODE = "approx" if mode == "run" else "exact"
     _BEST_EFFORT = best_effort
-    _RUN_SUFFIX, _USER_NAMES = "", []
+    _RUN_SUFFIX, _USER_NAMES, _EXCEPTION_PARENTS = "", [], []
     client = client or _LEAN_BACKEND
     # Library facts (raising / IO members) drive the effect passes inside `translate_to_json`.
     refresh_library_info(client)
@@ -2529,6 +2824,7 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     class_libraries = inject_class_libraries(ast_json, client)
     _stamp_class_dispatch(ast_json)
     annotate_class_exception_effects(ast_json)
+    annotate_lambda_exception_effects(ast_json)
 
     # Whole-module type inference (best-effort): stamp `_ty` using interprocedural flow before the
     # per-statement translate loop, which cannot see across functions. Ferries JSON only — the
@@ -2536,7 +2832,11 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
     if ast_json.get("node_type") == "Module":
         ast_json = client.infer_types(ast_json)
         # Inference stamps operators that dispatch to a raising dunder; propagate those effects.
+        # Re-stamp exception classes in case inference rebuilt a ClassDef without our keys.
+        mark_exception_classes(ast_json)
         annotate_class_exception_effects(ast_json)
+        annotate_lambda_exception_effects(ast_json)
+        stamp_optional_list_args(ast_json)
         if heap:
             # Heap-effect propagation runs AFTER class dispatch (keys off `_class_ctor`/`_receiver_class`)
             # AND after inference, so a param inferred (`_ty`) — not just annotated — to be a container/
@@ -2547,13 +2847,16 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
             # mutable container, so the caller dereferences the returned object-ref.
             annotate_container_returning_calls(ast_json)
 
+    _EXCEPTION_PARENTS = collect_exception_parents(ast_json)
+
     if ast_json.get("node_type") == "Module":
         body = ast_json.get("body", [])
         # Under --heap, prepend a HeapPrelude node carrying the module's classes. It emits every
         # class `structure`, the per-program `Val` universe, and the `Storable`/`derive_storable%`
         # instances — all of which must precede the class members and functions that reference them.
         if heap and target == "command":
-            classes = [s for s in body if isinstance(s, dict) and s.get("node_type") == "ClassDef"]
+            classes = [s for s in body if isinstance(s, dict) and s.get("node_type") == "ClassDef"
+                       and not s.get("_exception_class")]
             # Collect every mutable-container type used anywhere (from inferred `_ty` stamps and
             # annotations), so local list/dict/set variables — not just class fields — get a `Val`
             # constructor. Inject the prelude when the program has classes OR uses any container OR

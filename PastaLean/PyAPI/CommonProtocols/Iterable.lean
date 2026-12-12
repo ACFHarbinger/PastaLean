@@ -1,5 +1,6 @@
 import PastaLean.PyAPI.PyPanic
 import PastaLean.Imports
+import Init.Data.Option.Coe
 
 namespace PastaLean
 
@@ -20,6 +21,11 @@ def pyIter {α β : Type} [inst : PyIterable α β] (value : α) : List β :=
 /-- A list of subclass instances where a list of the base class is expected (`Coe Sub Base`, emitted
 for each class base). -/
 instance (priority := low) {α β : Type} [Coe α β] : CoeTail (List α) (List β) := ⟨List.map (fun a => ↑a)⟩
+
+/-- `count([])` with `xs: Optional[List[int]]`. `CoeHead` (left-to-right, once) so a `List` source
+does not go through `[Coe α β] : Coe α (Option β)` / `CoeTail (List α) (List β)`, which get stuck
+on the empty list's element type. -/
+instance {α : Type} : CoeHead (List α) (Option (List α)) := ⟨some⟩
 
 /-- `next(iter(xs))`: the first element, `StopIteration` when there is none. -/
 def pyFirst {α β : Type} [PyIterable α β] [Inhabited β] (value : α) : β :=

@@ -731,6 +731,15 @@ def classStructCommand (json : Json) : PygenM (TSyntax `command) := do
 @[pygen "ClassDef"]
 def classDefSyntax : (kind : SyntaxNodeKind) → Json → PygenM (TSyntax kind)
   | `command, json => do
+      -- `class MyError(ValueError)`: not a Lean structure (the base is a `PyException` kind, not a
+      -- `structure`). Register the parent so `except ValueError` walks to it; raise/except already
+      -- use the class name as the kind string.
+      if json.getObjValAs? Bool "_exception_class" == .ok true then
+        let .ok rawName := json.getObjValAs? String "name" | throwError
+          s!"ClassDef node is missing a 'name': {json}"
+        let parent := (json.getObjValAs? String "_exception_parent").toOption.getD "Exception"
+        registerExceptionParent rawName parent
+        return ⟨mkNullNode #[]⟩
       let .ok rawName := json.getObjValAs? String "name" | throwError
         s!"ClassDef node is missing a 'name': {json}"
       -- Run-twin: the class is emitted as `CNN'rn`; its methods/constructor follow (`CNN'rn.new`,

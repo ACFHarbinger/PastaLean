@@ -306,36 +306,48 @@ def jsonFieldOption (json : Json) (field : String) : Option Json :=
   | other => other
 
 
+/-- A lambda is a value; its body raises or does IO when *called*, not when constructed.
+Walking in would await `f = lambda: boom()`. FunctionDef/ClassDef are statements, not
+expression values, so they stay in the walk. -/
+def jsonIsNestedCallable (json : Json) : Bool :=
+  json.getObjValAs? String "node_type" == .ok "Lambda"
+
 /-- Recursively check whether a JSON subtree is marked as using translated exceptions. -/
 partial def jsonUsesExceptionEffect (json : Json) : Bool :=
-  let directMatches :=
-    match json.getObjValAs? String "effect_mode" with
-    | .ok "except" => true
-    | _ =>
-        match json.getObjValAs? String "node_type" with
-        | .ok nodeType => nodeType == "Try" || nodeType == "Raise"
-        | .error _ => false
-  if directMatches then
-    true
+  if jsonIsNestedCallable json then
+    json.getObjValAs? String "effect_mode" == .ok "except"
   else
-    match json with
-    | .arr elems => elems.toList.any jsonUsesExceptionEffect
-    | .obj fields => fields.toList.any (fun (_, value) => jsonUsesExceptionEffect value)
-    | _ => false
+    let directMatches :=
+      match json.getObjValAs? String "effect_mode" with
+      | .ok "except" => true
+      | _ =>
+          match json.getObjValAs? String "node_type" with
+          | .ok nodeType => nodeType == "Try" || nodeType == "Raise"
+          | .error _ => false
+    if directMatches then
+      true
+    else
+      match json with
+      | .arr elems => elems.toList.any jsonUsesExceptionEffect
+      | .obj fields => fields.toList.any (fun (_, value) => jsonUsesExceptionEffect value)
+      | _ => false
 
 /-- Recursively check whether a JSON subtree is marked as using translated `IO` effects. -/
 partial def jsonUsesIOEffect (json : Json) : Bool :=
-  let directMatches :=
-    match json.getObjValAs? String "effect_mode" with
-    | .ok "io" => true
-    | _ => false
-  if directMatches then
-    true
+  if jsonIsNestedCallable json then
+    json.getObjValAs? String "effect_mode" == .ok "io"
   else
-    match json with
-    | .arr elems => elems.toList.any jsonUsesIOEffect
-    | .obj fields => fields.toList.any (fun (_, value) => jsonUsesIOEffect value)
-    | _ => false
+    let directMatches :=
+      match json.getObjValAs? String "effect_mode" with
+      | .ok "io" => true
+      | _ => false
+    if directMatches then
+      true
+    else
+      match json with
+      | .arr elems => elems.toList.any jsonUsesIOEffect
+      | .obj fields => fields.toList.any (fun (_, value) => jsonUsesIOEffect value)
+      | _ => false
 
 /-- Recursively check whether a JSON subtree uses the heap (`--heap`): a class instantiation
 (`_class_ctor`), an instance-method call (`_receiver_class`), a heap-effectful call (`_heap_call`),

@@ -845,7 +845,13 @@ def assignSyntax : (kind : SyntaxNodeKind) → Json →
                 if (← getHeapMode) && jsonNodeType? value == some "Tuple" then
                   for e in (value.getObjValAs? (Array Json) "elts").toOption.getD #[] do
                     if (← heapContainerRef? e).isSome then heapTupleOfRefs := true
-                let ty? ← if shadow || heapTupleOfRefs then pure none else stampedTypeSyntax? target
+                -- A raising lambda returns the monad (`Unit → PyProofM Unit`); the `_ty` stamp is
+                -- `Unit → Unit` and would reject the action body.
+                let raisingLambda :=
+                  jsonNodeType? value == some "Lambda"
+                  && jsonUsesMonadicEffect ((value.getObjVal? "body").toOption.getD Json.null)
+                let ty? ← if shadow || heapTupleOfRefs || raisingLambda then pure none
+                          else stampedTypeSyntax? target
                 let bound ← bindOrAssignLocal nameIdent rhs ty? shadow
                 -- A `PyAny`-slotted mut var absorbs later cross-type reassignments by coercion (no rebind).
                 if conflicting then setPyAnySlot nameIdent.getId true
