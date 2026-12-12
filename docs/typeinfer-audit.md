@@ -55,9 +55,11 @@ boxes to PyAny) · 🔵 confluence/robustness.
   through-`sorted()` case is still open (ByLength `arr → sorted_list → for x → to_word(x:int)`,
   SortArray116). Also: `f(p[i])` / `f(p[i] + p[j])` — an ELEMENT flowing into an annotated scalar param
   now gives `p : list[T]` (`isPureSubscriptExpr` callee rule; MatchParens `valid(lst[0]+lst[1])`).
-- 🟡 **`is_prime(a)` where the helper param is UNannotated.** The callee-annotation rule reads only
-  ANNOTATED params. A nested helper whose param type is INFERRED (`a<2`⇒int) doesn't propagate back to
-  the argument's source (Skjkasdkd, Intersection). Needs the helper's *inferred* signature.
+- 🟢 **`is_prime(a)` where the helper param is UNannotated.** Nested helpers get an inferred signature
+  (`nestedParamSig`); top-level siblings get it from reverse passthrough in `collectSigs` (callee
+  param types join back onto callers that pass a parameter through by name). `g(d): return f(d)`
+  types `g`'s `d` from `f`. Residual: an ELEMENT flowing into an inferred (not annotated) scalar
+  through a local (`l = interval2[0]; is_prime(l)`) still needs alias back-prop.
 - 🟡 **`return None` in a boxed-return function emits `Option.none`, not `PyAny.none`** (CompareOne,
   NextSmallest). A codegen gap, not inference — but it makes an otherwise-fine PyAny return fail.
 - 🟡 **str-vs-list[str] is genuinely undecidable** without a hint (CountUpper/Encode/Solve161/HexKey/
