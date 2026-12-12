@@ -12,7 +12,8 @@ def pythonJsonMemberMap? (member : String) : Option Lean.Name :=
   | "dumps" => some ``Libraries.json.dumps
   | _ => none
 
-/-- Members that raise (`JSONDecodeError` is a `ValueError`, unserializable values a `TypeError`). -/
-def jsonRaisingMembers : List String := ["loads", "dumps"]
+/-- Members that raise (`JSONDecodeError` is a `ValueError`, unserializable values a `TypeError`).
+`load`/`dump` are special-lowered to `loads`/`write(dumps …)` and inherit those errors. -/
+def jsonRaisingMembers : List String := ["loads", "dumps", "load", "dump"]
 
 end Libraries.json

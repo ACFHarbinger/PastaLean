@@ -167,12 +167,13 @@ end Libraries.hashlib
 namespace Libraries.json
 open Libraries
 
-/-- `loads` yields a dynamic value (`PyAny`); `dumps` a `str`. -/
+/-- `loads`/`load` yield a dynamic value (`PyAny`); `dumps` a `str`; `dump` writes and returns `None`. -/
 def jsonBehaviour? (member : String) : Option Behaviour :=
   open Behaviour in
   match member with
-  | "loads" => some (const .any)
+  | "loads" | "load" => some (const .any)
   | "dumps" => some (const .str)
+  | "dump" => some (const .none)
   | _ => none
 
 end Libraries.json

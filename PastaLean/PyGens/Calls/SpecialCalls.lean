@@ -1,6 +1,8 @@
 import PastaLean.PyGens.Calls.SpecialCalls.Collections
 import PastaLean.PyGens.Calls.SpecialCalls.Functools
 import PastaLean.PyGens.Calls.SpecialCalls.Itertools
+import PastaLean.PyGens.Calls.SpecialCalls.Json
+import PastaLean.PyGens.Calls.SpecialCalls.Re
 import PastaLean.PyGens.Calls.SpecialCalls.LibraryMutators
 
 open Lean Meta Elab Term Qq Std
@@ -32,6 +34,12 @@ def lowerSpecialCallTerm? (funcJson : Json) (argsArray : Array Json) (argsCodes 
     | none =>
     match ← lowerItertoolsCallTerm? fj argsArray argsCodes keyWordsMap with
     | some lowered => return some lowered
+    | none =>
+    match ← lowerJsonCallTerm? fj argsArray argsCodes keyWordsMap with
+    | some lowered => return some lowered
+    | none =>
+    match ← lowerReCallTerm? fj argsArray argsCodes keyWordsMap with
+    | some lowered => return some lowered
     | none => lowerCollectionsCallTerm? fj argsArray argsCodes keyWordsMap
   match ← tryOn funcJson with
   | some lowered => return some lowered
@@ -48,6 +56,9 @@ def lowerSpecialCallDoElem? (funcJson : Json) (argsArray : Array Json) (argsCode
     | some lowered => return some lowered
     | none =>
     match ← lowerLibraryMutatorDoElem? fj argsArray argsCodes keyWordsMap with
+    | some lowered => return some lowered
+    | none =>
+    match ← lowerJsonCallDoElem? fj argsArray argsCodes keyWordsMap with
     | some lowered => return some lowered
     | none => lowerItertoolsCallDoElem? fj argsArray argsCodes keyWordsMap
   match ← tryOn funcJson with
