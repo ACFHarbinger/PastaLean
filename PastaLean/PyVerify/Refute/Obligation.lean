@@ -390,15 +390,186 @@ unsafe def runPlausible (ob : Obligation) (names : Array Name) (cfg : RefuteConf
   let status := if tested == 0 && discarded > 0 then SearchStatus.gaveUp else .noCounterexample
   return some { status, tested, discarded, ms, seed := cfg.seed, engine := "plausible" }
 
+/-- An integer literal (`3`, `(3 : Int)`, `-5`, `OfNat`). -/
+partial def intLit? (e : Expr) : Option Int :=
+  match e with
+  | .lit (.natVal n) => some n
+  | _ =>
+      if e.isAppOfArity ``Int.ofNat 1 || e.isAppOf ``Nat.cast then
+        e.getAppArgs.back?.bind intLit?
+      else if e.isAppOfArity ``Int.neg 1 then (intLit? e.appArg!).map (-·)
+      else if e.isAppOf ``Neg.neg then e.getAppArgs.back?.bind intLit? |>.map (-·)
+      else if e.isAppOf ``OfNat.ofNat then
+        let args := e.getAppArgs
+        if args.size ≥ 2 then args[1]!.rawNatLit?.map Int.ofNat else none
+      else none
+
+partial def strLit? (e : Expr) : Option String :=
+  match e with
+  | .lit (.strVal s) => some s
+  | _ => none
+
+partial def listIntLits? (e : Expr) : Option (Array Int) :=
+  if e.isAppOf ``List.nil then some #[]
+  else if e.isAppOf ``List.cons then
+    let args := e.getAppArgs
+    if args.size ≥ 3 then
+      (intLit? args[args.size - 2]!).bind fun n =>
+        (listIntLits? args[args.size - 1]!).map fun rest => #[n] ++ rest
+    else none
+  else if e.isAppOf ``PastaLean.pySetFromList then e.getAppArgs.back?.bind listIntLits?
+  else none
+
+partial def listStrLits? (e : Expr) : Option (Array String) :=
+  if e.isAppOf ``List.nil then some #[]
+  else if e.isAppOf ``List.cons then
+    let args := e.getAppArgs
+    if args.size ≥ 3 then
+      (strLit? args[args.size - 2]!).bind fun s =>
+        (listStrLits? args[args.size - 1]!).map fun rest => #[s] ++ rest
+    else none
+  else if e.isAppOf ``PastaLean.pySetFromList then e.getAppArgs.back?.bind listStrLits?
+  else none
+
+def isPyLen (e : Expr) : Bool := e.isAppOf ``PastaLean.pyLen || e.isAppOf ``List.length || e.isAppOf ``String.length
+def isPySort (e xs : Expr) : Bool := e.isAppOf ``PastaLean.pySort && e.getAppArgs.back? == some xs
+
+/-- Combine lone lower/upper bounds into one closed interval when both exist. -/
+def mergeGuardRanges (h : GuardHints) : GuardHints :=
+  let los := h.ranges.filterMap (·.1)
+  let his := h.ranges.filterMap (·.2)
+  if los.isEmpty || his.isEmpty then h
+  else
+    let lo := los.foldl max (los[0]!)
+    let hi := his.foldl min (his[0]!)
+    { h with ranges := h.ranges.push (some lo, some hi) }
+
+/-- Walk a guard proposition and record shapes generators can satisfy. -/
+partial def addGuard (h : GuardHints) (p : Expr) : GuardHints :=
+  let args := p.getAppArgs
+  let bound (lo hi : Option Int) : GuardHints := { h with ranges := h.ranges.push (lo, hi) }
+  let markLen (n : Nat) : GuardHints :=
+    { h with nonempty := true, minLen := max h.minLen (max n 1) }
+  let cmp (rel : Name) (a b : Expr) : GuardHints :=
+    if isPyLen a then
+      match rel, intLit? b with
+      | ``GT.gt, some n => markLen (n + 1).toNat
+      | ``GE.ge, some n => if n ≥ 1 then markLen n.toNat else h
+      | ``LT.lt, some n => if n ≤ 0 then markLen 1 else h
+      | _, _ => h
+    else if isPyLen b then
+      match rel, intLit? a with
+      | ``LT.lt, some n => markLen (n + 1).toNat
+      | ``LE.le, some n => if n ≥ 1 then markLen n.toNat else if n ≤ 0 then markLen 1 else h
+      | _, _ => h
+    else
+      match intLit? a, intLit? b with
+      | some n, none =>
+          match rel with
+          | ``LT.lt => bound (some (n + 1)) none   -- n < x
+          | ``LE.le => bound (some n) none         -- n ≤ x
+          | ``GT.gt => bound none (some (n - 1))   -- n > x
+          | ``GE.ge => bound none (some n)         -- n ≥ x
+          | _ => h
+      | none, some n =>
+          match rel with
+          | ``LT.lt => bound none (some (n - 1))   -- x < n
+          | ``LE.le => bound none (some n)         -- x ≤ n
+          | ``GT.gt => bound (some (n + 1)) none   -- x > n
+          | ``GE.ge => bound (some n) none         -- x ≥ n
+          | _ => h
+      | _, _ => h
+  let cmp4 (rel : Name) : GuardHints :=
+    if args.size == 4 then cmp rel args[2]! args[3]! else h
+  match p.getAppFn.constName? with
+  | some ``And | some ``and | some ``or => args.foldl addGuard h
+  | some ``Eq =>
+      if args.size == 3 then
+        let a := args[1]!; let b := args[2]!
+        let h := if isPySort a b || isPySort b a then { h with sorted := true } else h
+        let h :=
+          if args[0]!.isConstOf ``Bool && b.isConstOf ``Bool.true then addGuard h a
+          else if args[0]!.isConstOf ``Bool && a.isConstOf ``Bool.true then addGuard h b
+          else h
+        match modOperands? a, intLit? b, modOperands? b, intLit? a with
+        | some (_, m), some r, none, none =>
+            if let some k := intLit? m then { h with mods := h.mods.push (k, r) } else h
+        | none, none, some (_, m), some r =>
+            if let some k := intLit? m then { h with mods := h.mods.push (k, r) } else h
+        | _, _, _, _ =>
+            if isPyLen a && intLit? b == some 0 || isPyLen b && intLit? a == some 0 then h
+            else h
+      else h
+  | some ``Ne =>
+      if args.size == 3 then
+        let a := args[1]!; let b := args[2]!
+        if (isPyLen a && intLit? b == some 0) || (isPyLen b && intLit? a == some 0)
+            || b.isAppOf ``List.nil || a.isAppOf ``List.nil then
+          { h with nonempty := true, minLen := max h.minLen 1 }
+        else h
+      else h
+  | some ``LT.lt => cmp4 ``LT.lt
+  | some ``LE.le => cmp4 ``LE.le
+  | some ``GT.gt => cmp4 ``GT.gt
+  | some ``GE.ge => cmp4 ``GE.ge
+  | some ``Not => if args.size == 1 then addGuard h args[0]! else h
+  | some ``decide => if args.size ≥ 1 then addGuard h args[0]! else h
+  | some ``PastaLean.pyContains =>
+      match args.toList with
+      | [_, _, _, c, x] =>
+          let h := match listIntLits? c, intLit? x with
+            | some ns, _ => { h with memInts := h.memInts ++ ns }
+            | none, some n => { h with memInts := h.memInts.push n }
+            | none, none => h
+          match listStrLits? c, strLit? x with
+          | some ss, _ => { h with memStrs := h.memStrs ++ ss }
+          | none, some s => { h with memStrs := h.memStrs.push s }
+          | none, none => h
+      | _ => h
+  | some ``BEq.beq =>
+      if args.size == 4 then
+        let a := args[2]!; let b := args[3]!
+        let h := if isPySort a b || isPySort b a then { h with sorted := true } else h
+        match modOperands? a, intLit? b, modOperands? b, intLit? a with
+        | some (_, m), some r, none, none =>
+            if let some k := intLit? m then { h with mods := h.mods.push (k, r) } else h
+        | none, none, some (_, m), some r =>
+            if let some k := intLit? m then { h with mods := h.mods.push (k, r) } else h
+        | _, _, _, _ => h
+      else h
+  | some ``Membership.mem =>
+      -- `x ∈ s`: args are α, β, inst, x, s
+      if args.size == 5 then
+        let c := args[4]!; let x := args[3]!
+        let h := match listIntLits? c, intLit? x with
+          | some ns, _ => { h with memInts := h.memInts ++ ns }
+          | none, some n => { h with memInts := h.memInts.push n }
+          | none, none => h
+        match listStrLits? c, strLit? x with
+        | some ss, _ => { h with memStrs := h.memStrs ++ ss }
+        | none, some s => { h with memStrs := h.memStrs.push s }
+        | none, none => h
+      else h
+  | some ``Nat.le | some ``Int.le => if args.size == 2 then cmp ``LE.le args[0]! args[1]! else h
+  | some ``Nat.lt | some ``Int.lt => if args.size == 2 then cmp ``LT.lt args[0]! args[1]! else h
+  | _ => h
+
+/-- Guard hints of `guards` (each a proof fvar whose type is the precondition). -/
+def hintsOfGuards (guards : Array Expr) : MetaM GuardHints := do
+  let mut h : GuardHints := {}
+  for g in guards do h := addGuard h (← inferType g)
+  return mergeGuardRanges h
+
 /-- Run `act` with the search's pools filled from the obligation's literals (`literalsOf`) and its draw
 state reset; the pools are emptied afterwards. -/
 def withPools {α} (pools : Array String × Array Int × Array (Name × Array Int)) (cfg : RefuteConfig)
-    (act : MetaM α) : MetaM α := do
+    (hints : GuardHints := {}) (act : MetaM α) : MetaM α := do
   let (s, i, c) := pools
-  literalPool.set (s, i)
+  literalPool.set (s ++ hints.memStrs, i ++ hints.memInts)
   ctorPool.set c
   cmpPool.set (#[], #[])
   intCapRef.set cfg.intCap
+  guardHintsRef.set hints
   -- a warm backend serves many searches: a seed must give the same search every time
   lastDraw.set none
   try act finally
@@ -406,6 +577,7 @@ def withPools {α} (pools : Array String × Array Int × Array (Name × Array In
     ctorPool.set #[]
     cmpPool.set (#[], #[])
     intCapRef.set 0
+    guardHintsRef.set {}
 
 /-- Run the search over `ty`: Plausible first; the enumeration/random search when Plausible finds
 nothing (small exhaustive cases, per-case deadlines for loops) or cannot test the obligation. -/
@@ -414,8 +586,10 @@ unsafe def refuteTypeUnsafe (ty : Expr) (cfg : RefuteConfig) :
   withObligation ty fun ob => do
     let names ← ob.binders
     let pools ← literalsOf ty
+    let hints ← hintsOfGuards ob.guards
     let viaPlausible ← if !cfg.plausible then pure none
-      else withPools pools cfg do try runPlausible ob (names.map (·.1)) cfg catch _ => pure none
+      else withPools pools cfg (hints := hints) do
+        try runPlausible ob (names.map (·.1)) cfg catch _ => pure none
     if let some o := viaPlausible then
       if o.status == .refuted then return (o, names)
     let plausibleBusy := viaPlausible.any (·.busy)
@@ -432,7 +606,7 @@ unsafe def refuteTypeUnsafe (ty : Expr) (cfg : RefuteConfig) :
     match built with
     | .error why => return ({ status := .untestable why, seed := cfg.seed }, names)
     | .ok act =>
-        let out ← withPools pools cfg act
+        let out ← withPools pools cfg (hints := hints) act
         return ({ out with busy := out.busy || plausibleBusy }, names)
 
 @[implemented_by refuteTypeUnsafe]
