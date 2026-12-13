@@ -71,10 +71,6 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Stdin mode input generation** is still Python-side (`src/refute/stdin.py`); move it to Lean.
 - **`taste?` pre-check cost**: PALC went ~89 s → ~120 s with the grind pre-check (now ~117 s, with
   Plausible off in the pre-check); tune its budget.
-- **Python errors the runtime turns into defaults.** A runtime function that returns a value where
-  Python raises hides the error from refute's runnable twin (`xs[::0]` returned `[]` until it became a
-  `pyPanic "ValueError: …"`, which is what let `FaultyKeyboard`'s mutant pass). Audit `PyAPI/` for the
-  rest (`yields`/`returns default` docstrings).
 - **Guard-directed generation** beyond lengths: string/list lengths are drawn from pool integers
   (`len(v) == 3`), but other guard shapes (`sorted`, ranges `a < x < b`, non-empty, membership) are
   still left to chance; read them off the guard and generate inside them.
@@ -99,6 +95,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   (lambdas are stamped `Match → String`; a `def` used as `repl` does not get `Match` ascribed).
 - Class-library declarations (`Libraries/datetime/Mapping.lean`) are JSON written by hand-maintained
   tooling; a checker that they agree with the Lean signatures would catch drift.
+- **`defaultdict`/`Counter.pop(missing)`** without a default returns the factory value instead of
+  raising `KeyError` (CPython raises; the PyAPI `HashMap` pop now does too).
 
 ## Translator
 

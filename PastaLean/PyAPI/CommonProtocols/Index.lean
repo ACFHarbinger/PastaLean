@@ -12,11 +12,7 @@ def pyIndex {α β} [PyIndex α β] (a : α) (b : β) (start : Int := 0) : Int :
   PyIndex.pyIndex a b start
 
 instance [DecidableEq α] : PyIndex (List α) α where
-  pyIndex xs elem start :=
-    if start ≤ 0 then pyListIndex xs elem
-    else match pyListIndex (xs.drop start.toNat) elem with
-      | -1 => -1
-      | i => i + start
+  pyIndex xs elem start := pyListIndex xs elem start
 
 instance : PyIndex String String where
   pyIndex s sub start := pyStringIndex s sub start

@@ -175,7 +175,8 @@ two-element lemmas do not cover `h[2]`, `h[4]`, `h[8]`. -/
 /-- Python TRUE division `a / b` on ints lowers to `a /ₚ b : ℚ` (the `PyHDiv Int Int Rat` instance,
 `↑a / ↑b`). `ring`/`field_simp`/`push_cast` don't see through the `/ₚ` notation, so normalise it to
 plain `ℚ` division — then the float/rational contract goals (`triangle_area`, variance, means) close. -/
-@[taste_ingr] theorem pyDiv_int_int_rat (a b : Int) : (a /ₚ b : Rat) = (a : Rat) / (b : Rat) := rfl
+@[taste_ingr] theorem pyDiv_int_int_rat (a b : Int) : (a /ₚ b : Rat) = (a : Rat) / (b : Rat) :=
+  pyDiv_rat a b
 
 /-- `append` (Python `list.append`) grows the length by one — the key rewrite for any loop whose
 invariant tracks the length of an accumulator built with `pyAppend`. `@[taste_ingr]` so it fires in

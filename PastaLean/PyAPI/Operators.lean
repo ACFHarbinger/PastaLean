@@ -202,15 +202,19 @@ instance (priority := high) : PyModulo Int Int Int where
   hMod := pyMod
 
 instance : PyModulo Nat Nat Nat where
-  hMod := fun a b => a % b
+  hMod := fun a b =>
+    if b == 0 then pyRaiseOr "ZeroDivisionError: integer modulo by zero" 0 else a % b
 
 -- Integer `%` mixing `Nat` and `Int` (`n % len(xs)`), floored via `pyMod`, result `Int`.
 instance (priority := high) : PyModulo Nat Int Int where hMod a b := pyMod (a : Int) b
 instance (priority := high) : PyModulo Int Nat Int where hMod a b := pyMod a (b : Int)
 
 /-- Python `%` on rationals: the result takes the *divisor's* sign (`a - b·⌊a/b⌋`), unlike Lean's
-truncating `%`. So `(-5.5 : ℚ) % 2 = 0.5`. -/
-def pyRatMod (a b : Rat) : Rat := if b == 0 then a else a - b * ((⌊a / b⌋ : Int) : Rat)
+truncating `%`. So `(-5.5 : ℚ) % 2 = 0.5`. A zero divisor records `ZeroDivisionError` (proofs still
+see `a`, matching the total model). -/
+def pyRatMod (a b : Rat) : Rat :=
+  if b == 0 then pyRaiseOr "ZeroDivisionError: integer division or modulo by zero" a
+  else a - b * ((⌊a / b⌋ : Int) : Rat)
 
 /-- Python `%` on floats (floored, divisor-signed) — see `pyRatMod`. -/
 def pyFloatMod (a b : Float) : Float := pyFloatModPy a b
@@ -304,23 +308,27 @@ instance {α β γ} [HDiv α β γ] : PyHDiv α β γ where
 
 -- `@[default_instance 10001]` (as with `PyHAdd Int Int Int`) pins untyped division operands
 -- (`def divide(a, b): return a / b`) to `Int /ₚ Int : Rat` — Python `/` always yields a float.
+/-- Exact-mode `/`: a zero divisor records `ZeroDivisionError`; proofs still see `0`. -/
+def pyRatDiv (a b : Rat) : Rat :=
+  if b == 0 then pyRaiseOr "ZeroDivisionError: division by zero" 0 else a / b
+
 @[default_instance 10001]
 instance (priority := high) : PyHDiv Int Int Rat where
-  hDiv := fun a b => (a : Rat) / (b : Rat)
+  hDiv := fun a b => pyRatDiv a b
 
 -- Mixed `Rat / Int` / `Rat / Nat` (and symmetric). The common case is `total / len(xs)` where
 -- `total : Rat` and `len(xs) : Int`. Plain instances (no `@[default_instance]`) — see the mul note.
-instance (priority := high) : PyHDiv Rat Int Rat where hDiv := fun a b => a / (b : Rat)
-instance (priority := high) : PyHDiv Int Rat Rat where hDiv := fun a b => (a : Rat) / b
-instance (priority := high) : PyHDiv Rat Nat Rat where hDiv := fun a b => a / (b : Rat)
-instance (priority := high) : PyHDiv Nat Rat Rat where hDiv := fun a b => (a : Rat) / b
+instance (priority := high) : PyHDiv Rat Int Rat where hDiv := fun a b => pyRatDiv a b
+instance (priority := high) : PyHDiv Int Rat Rat where hDiv := fun a b => pyRatDiv a b
+instance (priority := high) : PyHDiv Rat Nat Rat where hDiv := fun a b => pyRatDiv a b
+instance (priority := high) : PyHDiv Nat Rat Rat where hDiv := fun a b => pyRatDiv a b
 
 instance (priority := high) : PyHDiv Nat Nat Rat where
-  hDiv := fun a b => (a : Rat) / (b : Rat)
+  hDiv := fun a b => pyRatDiv a b
 
 @[default_instance]
 instance (priority := high) : PyHDiv Rat Rat Rat where
-  hDiv := fun a b => (a : Rat) / (b : Rat)
+  hDiv := pyRatDiv
 
 /-- Python float `/`: a zero divisor raises `ZeroDivisionError` (IEEE would give `±inf`/`nan`). -/
 def pyFloatDiv (a b : Float) : Float :=
@@ -465,25 +473,35 @@ instance : PyFloorDiv Int Int Int where
 `len(a) // len(b)` (the operands are `Nat`), and the exact-mode rational/mixed cases. `PyNumJoin`
 only auto-derives `+ - * /`, so each `//` pair is spelled out. Result type follows Python: a float
 operand keeps the result float, otherwise it stays in the integer/rational domain. -/
+/-- Exact-mode `//`: a zero divisor records `ZeroDivisionError`; proofs still see `a`. -/
+def pyRatFloorDiv (a b : Rat) : Rat :=
+  if b == 0 then pyRaiseOr "ZeroDivisionError: integer division or modulo by zero" a
+  else ((⌊a / b⌋ : Int) : Rat)
+
 instance : PyFloorDiv Float Float Float where floorDiv := pyFloatFloorDivPy
-instance : PyFloorDiv Rat Rat Rat where floorDiv a b := if b == 0 then a else ((⌊a / b⌋ : Int) : Rat)
-instance : PyFloorDiv Nat Nat Nat where floorDiv a b := a / b
+instance : PyFloorDiv Rat Rat Rat where floorDiv := pyRatFloorDiv
+instance : PyFloorDiv Nat Nat Nat where
+  floorDiv a b := if b == 0 then pyRaiseOr "ZeroDivisionError: integer division or modulo by zero" 0 else a / b
 -- Float with an integer operand → Float (Python promotes).
 instance : PyFloorDiv Float Int Float where floorDiv a b := pyFloatFloorDivPy a (pyIntToFloat b)
 instance : PyFloorDiv Int Float Float where floorDiv a b := pyFloatFloorDivPy (pyIntToFloat a) b
 instance : PyFloorDiv Float Nat Float where floorDiv a b := pyFloatFloorDivPy a (pyIntToFloat (b : Int))
 instance : PyFloorDiv Nat Float Float where floorDiv a b := pyFloatFloorDivPy (pyIntToFloat (a : Int)) b
 -- Rat with an integer operand → Rat (exact mode).
-instance : PyFloorDiv Rat Int Rat where floorDiv a b := if b == 0 then a else ((⌊a / (b : Rat)⌋ : Int) : Rat)
-instance : PyFloorDiv Int Rat Rat where floorDiv a b := if b == 0 then (a : Rat) else ((⌊(a : Rat) / b⌋ : Int) : Rat)
-instance : PyFloorDiv Rat Nat Rat where floorDiv a b := if b == 0 then a else ((⌊a / (b : Rat)⌋ : Int) : Rat)
-instance : PyFloorDiv Nat Rat Rat where floorDiv a b := if b == 0 then (a : Rat) else ((⌊(a : Rat) / b⌋ : Int) : Rat)
+instance : PyFloorDiv Rat Int Rat where floorDiv a b := pyRatFloorDiv a (b : Rat)
+instance : PyFloorDiv Int Rat Rat where floorDiv a b := pyRatFloorDiv (a : Rat) b
+instance : PyFloorDiv Rat Nat Rat where floorDiv a b := pyRatFloorDiv a (b : Rat)
+instance : PyFloorDiv Nat Rat Rat where floorDiv a b := pyRatFloorDiv (a : Rat) b
 -- Nat/Int mixes → Int (floored).
-instance : PyFloorDiv Nat Int Int where floorDiv a b := if b == 0 then (a : Int) else Int.fdiv (a : Int) b
-instance : PyFloorDiv Int Nat Int where floorDiv a b := if b == 0 then a else Int.fdiv a (b : Int)
+instance : PyFloorDiv Nat Int Int where
+  floorDiv a b := if b == 0 then PastaLean.pyPanic "ZeroDivisionError: integer division or modulo by zero" else Int.fdiv (a : Int) b
+instance : PyFloorDiv Int Nat Int where
+  floorDiv a b := if b == 0 then PastaLean.pyPanic "ZeroDivisionError: integer division or modulo by zero" else Int.fdiv a (b : Int)
 -- Bool coerces to int (`True // 2 = 0`).
-instance : PyFloorDiv Bool Int Int where floorDiv a b := if b == 0 then pyBoolToInt a else Int.fdiv (pyBoolToInt a) b
-instance : PyFloorDiv Int Bool Int where floorDiv a b := if pyBoolToInt b == 0 then a else Int.fdiv a (pyBoolToInt b)
+instance : PyFloorDiv Bool Int Int where
+  floorDiv a b := if b == 0 then PastaLean.pyPanic "ZeroDivisionError: integer division or modulo by zero" else Int.fdiv (pyBoolToInt a) b
+instance : PyFloorDiv Int Bool Int where
+  floorDiv a b := if pyBoolToInt b == 0 then PastaLean.pyPanic "ZeroDivisionError: integer division or modulo by zero" else Int.fdiv a (pyBoolToInt b)
 
 /-!
 Python-style integer bitwise operators, modelling Python's infinite two's-complement (`-1 & 15 = 15`,
@@ -567,7 +585,7 @@ instance : PyShiftRight Bool Int Int where shiftRight a b := Int.fdiv (pyBoolToI
 
 Generated code uses `+ₚ -ₚ *ₚ /ₚ` (the `PyH*` typeclasses). They are *definitionally* the
 ordinary `ℚ`/`ℤ` operators, but `ring`/`nlinarith`/`linarith` don't see through the notation.
-These `@[simp]` lemmas (all `rfl`) let a proof do `simp [myFunc]` to expose plain `+ - * /`, after
+These `@[simp]` lemmas (mostly `rfl`; `pyDiv_rat` unfolds `pyRatDiv`) let a proof do `simp [myFunc]` to expose plain `+ - * /`, after
 which `ring`/`nlinarith` close the goal. So theorems can be proved directly on the generated
 `ℚ` definitions (no re-statement over `ℝ`). -/
 
@@ -576,7 +594,12 @@ which `ring`/`nlinarith` close the goal. So theorems can be proved directly on t
 @[simp, taste_ingr] theorem pyAdd_rat (a b : ℚ) : a +ₚ b = a + b := rfl
 @[simp, taste_ingr] theorem pySub_rat (a b : ℚ) : a -ₚ b = a - b := rfl
 @[simp, taste_ingr] theorem pyMul_rat (a b : ℚ) : a *ₚ b = a * b := rfl
-@[simp, taste_ingr] theorem pyDiv_rat (a b : ℚ) : a /ₚ b = a / b := rfl
+@[simp, taste_ingr] theorem pyDiv_rat (a b : ℚ) : a /ₚ b = a / b := by
+  change pyRatDiv a b = a / b
+  unfold pyRatDiv
+  split_ifs with h
+  · simp [pyRaiseOr_eq, beq_iff_eq.mp h]
+  · rfl
 
 @[simp, taste_ingr] theorem pyAdd_int (a b : ℤ) : a +ₚ b = a + b := rfl
 @[simp, taste_ingr] theorem pySub_int (a b : ℤ) : a -ₚ b = a - b := rfl
