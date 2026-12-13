@@ -137,9 +137,11 @@ def _encode_key'rn : PastaLean.PyAny → PastaLean.PyExcept String := fun (k : P
         (ToString.toString ("keys must be str, int, float, bool or None, not " +ₚ (PastaLean.pyType k).__name__)))
 
 partial def _encode :
-    PastaLean.PyAny → Bool → String → Int → String → String → Bool → Bool → PastaLean.ProofMode.PyProofM String :=
+    PastaLean.PyAny → Bool → String → Int → String → String → Bool → Bool →
+      Option (PastaLean.PyAny → PastaLean.PyAny) → PastaLean.ProofMode.PyProofM String :=
   fun (o : PastaLean.PyAny) ↦ fun (pretty : Bool) ↦ fun (indent : String) ↦ fun (level : Int) ↦
-  fun (item_sep : String) ↦ fun (key_sep : String) ↦ fun (sort_keys : Bool) ↦ fun (ensure_ascii : Bool) ↦ do
+  fun (item_sep : String) ↦ fun (key_sep : String) ↦ fun (sort_keys : Bool) ↦ fun (ensure_ascii : Bool) ↦
+  fun (dflt : Option (PastaLean.PyAny → PastaLean.PyAny)) ↦ do
   if h_1 : PastaLean.pyTruthy (PastaLean.pyIsInstance o TypeInfer.PyType.str) then 
     let p'_ret_1 := encode_basestring (PastaLean.pyStr o) ensure_ascii
     return p'_ret_1
@@ -173,7 +175,7 @@ partial def _encode :
     for v in (PastaLean.pyIter o)do
       parts :=
         PastaLean.pyAppend parts
-          (← _encode v pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii)
+          (← _encode v pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii dflt)
     let p'_ret_1 := "[" +ₚ newline +ₚ PastaLean.pyStringJoin sep parts +ₚ closing +ₚ "]"
     return p'_ret_1
   if h_7 :
@@ -199,15 +201,20 @@ partial def _encode :
       parts :=
         PastaLean.pyAppend parts
           (encode_basestring (← _encode_key k) ensure_ascii +ₚ key_sep +ₚ
-            (← _encode o⦋k⦌ pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii))
+            (← _encode o⦋k⦌ pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii dflt))
     let p'_ret_1 := "{" +ₚ newline +ₚ PastaLean.pyStringJoin sep parts +ₚ closing +ₚ "}"
     return p'_ret_1
-  throw (PastaLean.PyException.Raise "TypeError" (ToString.toString "Object of this type is not JSON serializable"))
+  match dflt with
+  | some f => _encode (f o) pretty indent level item_sep key_sep sort_keys ensure_ascii dflt
+  | none =>
+      throw (PastaLean.PyException.Raise "TypeError" (ToString.toString "Object of this type is not JSON serializable"))
 
 partial def _encode'rn :
-    PastaLean.PyAny → Bool → String → Int → String → String → Bool → Bool → PastaLean.PyExcept String :=
+    PastaLean.PyAny → Bool → String → Int → String → String → Bool → Bool →
+      Option (PastaLean.PyAny → PastaLean.PyAny) → PastaLean.PyExcept String :=
   fun (o : PastaLean.PyAny) ↦ fun (pretty : Bool) ↦ fun (indent : String) ↦ fun (level : Int) ↦
-  fun (item_sep : String) ↦ fun (key_sep : String) ↦ fun (sort_keys : Bool) ↦ fun (ensure_ascii : Bool) ↦ do
+  fun (item_sep : String) ↦ fun (key_sep : String) ↦ fun (sort_keys : Bool) ↦ fun (ensure_ascii : Bool) ↦
+  fun (dflt : Option (PastaLean.PyAny → PastaLean.PyAny)) ↦ do
   if h_1 : PastaLean.pyTruthy (PastaLean.pyIsInstance o TypeInfer.PyType.str) then 
     let p'_ret_1 := encode_basestring'rn (PastaLean.pyStr o) ensure_ascii
     return p'_ret_1
@@ -241,7 +248,7 @@ partial def _encode'rn :
     for v in (PastaLean.pyIter o)do
       parts :=
         PastaLean.pyAppend parts
-          (← _encode'rn v pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii)
+          (← _encode'rn v pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii dflt)
     let p'_ret_1 := "[" +ₚ newline +ₚ PastaLean.pyStringJoin sep parts +ₚ closing +ₚ "]"
     return p'_ret_1
   if h_7 :
@@ -267,13 +274,17 @@ partial def _encode'rn :
       parts :=
         PastaLean.pyAppend parts
           (encode_basestring'rn (← _encode_key'rn k) ensure_ascii +ₚ key_sep +ₚ
-            (← _encode'rn o⦋k⦌ pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii))
+            (← _encode'rn o⦋k⦌ pretty indent (level +ₚ (1 : Int)) item_sep key_sep sort_keys ensure_ascii dflt))
     let p'_ret_1 := "{" +ₚ newline +ₚ PastaLean.pyStringJoin sep parts +ₚ closing +ₚ "}"
     return p'_ret_1
-  throw (PastaLean.PyException.Raise "TypeError" (ToString.toString "Object of this type is not JSON serializable"))
+  match dflt with
+  | some f => _encode'rn (f o) pretty indent level item_sep key_sep sort_keys ensure_ascii dflt
+  | none =>
+      throw (PastaLean.PyException.Raise "TypeError" (ToString.toString "Object of this type is not JSON serializable"))
 
 def dumps (obj : PastaLean.PyAny) (indent : Option Int := Option.none) (sort_keys : Bool := Bool.false)
-    (separators : Option (String × String) := Option.none) (ensure_ascii : Bool := Bool.true) :
+    (separators : Option (String × String) := Option.none) (ensure_ascii : Bool := Bool.true)
+    (default : Option (PastaLean.PyAny → PastaLean.PyAny) := none) :
     PastaLean.ProofMode.PyProofM String := do
   let mut item_sep : String := ", "
   let mut key_sep : String := ": "
@@ -287,13 +298,14 @@ def dumps (obj : PastaLean.PyAny) (indent : Option Int := Option.none) (sort_key
   let mut ind : String := ""
   if let some indent := indent then 
     ind := " " *ₚ indent
-  let p'_ret_1 := (← _encode obj (!PastaLean.pyIsNone indent) ind (0 : Int) item_sep key_sep sort_keys ensure_ascii)
+  let p'_ret_1 := (← _encode obj (!PastaLean.pyIsNone indent) ind (0 : Int) item_sep key_sep sort_keys ensure_ascii default)
   return p'_ret_1
 
 attribute [simp] dumps
 
 def dumps'rn (obj : PastaLean.PyAny) (indent : Option Int := Option.none) (sort_keys : Bool := Bool.false)
-    (separators : Option (String × String) := Option.none) (ensure_ascii : Bool := Bool.true) :
+    (separators : Option (String × String) := Option.none) (ensure_ascii : Bool := Bool.true)
+    (default : Option (PastaLean.PyAny → PastaLean.PyAny) := none) :
     PastaLean.PyExcept String := do
   let mut item_sep : String := ", "
   let mut key_sep : String := ": "
@@ -307,7 +319,7 @@ def dumps'rn (obj : PastaLean.PyAny) (indent : Option Int := Option.none) (sort_
   let mut ind : String := ""
   if let some indent := indent then 
     ind := " " *ₚ indent
-  let p'_ret_1 := (← _encode'rn obj (!PastaLean.pyIsNone indent) ind (0 : Int) item_sep key_sep sort_keys ensure_ascii)
+  let p'_ret_1 := (← _encode'rn obj (!PastaLean.pyIsNone indent) ind (0 : Int) item_sep key_sep sort_keys ensure_ascii default)
   return p'_ret_1
 
 end Libraries.json

@@ -22,17 +22,6 @@ def itertoolsMember? (json : Json) : Option String :=
       | none => none
     else none
 
-/-- Stamp a unary lambda with a concrete param type so its body's operators (`x < 5`) elaborate. -/
-def typedUnaryLambdaCode (funcJson : Json) (fallback : TSyntax `term)
-    (paramTy? : Option (TSyntax `term)) : PygenM (TSyntax `term) := do
-  unless funcJson.getObjValAs? String "node_type" == .ok "Lambda" do return fallback
-  let argIdents ← lambdaArgIdents funcJson
-  unless argIdents.size == 1 do return fallback
-  let .ok bodyJson := funcJson.getObjValAs? Json "body" | return fallback
-  let bodyStx ← getCode bodyJson `term
-  let paramTy ← match paramTy? with | some stx => pure stx | none => `(_)
-  `(fun ($(argIdents[0]!) : $paramTy) ↦ $bodyStx)
-
 /-- Custom term lowering for `itertools` calls that the generic library path can't build:
 variadic members (wrap the args into a list), predicate/function members (type the lambda), and
 `accumulate(initial=…)` (wrap the initial in `some`). Returns `none` to fall through to the generic

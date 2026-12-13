@@ -99,6 +99,17 @@ def lambdaArgIdents (json : Json) : PygenM (Array (TSyntax `ident)) := do
       s!"Lambda argument does not have an 'arg' field or it is not a string: {argJson}"
     pure (mkIdent argName.toName)
 
+/-- Stamp a unary lambda with a concrete param type so its body's operators elaborate. -/
+def typedUnaryLambdaCode (funcJson : Json) (fallback : TSyntax `term)
+    (paramTy? : Option (TSyntax `term)) : PygenM (TSyntax `term) := do
+  unless funcJson.getObjValAs? String "node_type" == .ok "Lambda" do return fallback
+  let argIdents ← lambdaArgIdents funcJson
+  unless argIdents.size == 1 do return fallback
+  let .ok bodyJson := funcJson.getObjValAs? Json "body" | return fallback
+  let bodyStx ← getCode bodyJson `term
+  let paramTy ← match paramTy? with | some stx => pure stx | none => `(_)
+  `(fun ($(argIdents[0]!) : $paramTy) ↦ $bodyStx)
+
 /--
 Stamp a binary lambda with either concrete runtime types or `_` placeholders so overloaded
 operators inside higher-order calls elaborate more predictably.

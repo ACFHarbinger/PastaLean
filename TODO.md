@@ -92,11 +92,11 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   taking the datetime, `fold` for ambiguous local times, and an opaque rules value in the provable twin.
   Naive `fromtimestamp`/`date.fromtimestamp` still use the current local offset, not the historical
   zone at that instant.
-- **`json`**: `load`/`dump` (file objects), `object_hook`/`object_pairs_hook`/`default`/`cls`,
-  `NaN`/`Infinity` (floats are exact rationals; reals with infinities are not modelled), a user `dict`
-  passed to `dumps` comes out in `Std.HashMap` order rather than insertion order.
-- **`re`**: possessive quantifiers and atomic groups, Unicode classes beyond ASCII, callable `repl` in
-  `sub`, `finditer`, `subn`, `Pattern.groups`/`groupindex`, `Match.groupdict`, `re.error` details.
+- **`json`**: `cls`; `NaN`/`Infinity` (floats are exact rationals; reals with infinities are not
+  modelled). Typed `dict[K, V]` (`Std.HashMap`) still dumps out of insertion order; dict literals and
+  `PyAny.dict` keep it.
+- **`re`**: Unicode classes beyond ASCII; `re.error` details; a named function as `sub`/`subn` `repl`
+  (lambdas are stamped `Match → String`; a `def` used as `repl` does not get `Match` ascribed).
 - Class-library declarations (`Libraries/datetime/Mapping.lean`) are JSON written by hand-maintained
   tooling; a checker that they agree with the Lean signatures would catch drift.
 
