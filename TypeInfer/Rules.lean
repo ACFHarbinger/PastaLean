@@ -200,6 +200,12 @@ partial def typeOfExpr (sigs : Sigs) (env : Env) (e : Json) : PyType :=
       match field e "body", field e "orelse" with
       | some b, some o => (typeOfExpr sigs env b).join (typeOfExpr sigs env o)
       | _, _ => .unknown
+  -- `x := e` has the type of `e`. Desugar hoists it to `x = e` before inference on the usual path;
+  -- this arm covers residual / infer-only IR.
+  | some "NamedExpr" =>
+      match field e "value" with
+      | some v => typeOfExpr sigs env v
+      | none => .unknown
   | some "Subscript" =>
       match field e "value" with
       | some c =>

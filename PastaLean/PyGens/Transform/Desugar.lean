@@ -1,4 +1,5 @@
 import PastaLean.PyGens.Core.Utils
+import PastaLean.PyGens.Transform.Variadic
 
 open Lean Meta Elab Term Qq Std
 
@@ -19,9 +20,18 @@ translation request, before codegen (see `py2lean.lean`).
   by the library (`Libraries.libraryInfiniteIter?`), not listed here.
 
 * **The walrus operator.** `if (y := e) in d:` becomes `y = e` followed by `if y in d:`. Hoisting is
-  only sound where the expression is evaluated exactly once and unconditionally, so a walrus in a
-  `while` test, in an `and`/`or` operand, in an `if`-expression, or in a comprehension/lambda is
-  rejected — hoisting there would change *when* the expression runs.
+  only sound where the expression is evaluated exactly once and unconditionally. A walrus in a
+  later `and`/`or` operand, a `while` test, an `if`-expression branch, or a comprehension is
+  unfolded into statements that run it at its real position (short-circuit / per-iteration).
+  A walrus in a lambda is still refused — the lambda would have to become a statement block.
+
+* **`with`.** `with cm as x: body` becomes `mgr = cm; x = mgr.__enter__(); try: body finally:
+  mgr.__exit__(None, None, None)`. Nested items nest. Library / user classes with those methods
+  then run through ordinary call lowering.
+
+* **Mutating `global`.** A `global g` that rebinds or mutates `g` is threaded like `nonlocal`: the
+  name becomes an extra parameter that every call site in the function's call-graph component
+  rebinds. Read-only `global` stays a no-op (the module-level Lean def).
 -/
 
 /-- Desugaring threads a counter for the fresh names it introduces, and fails with a message. -/
@@ -43,6 +53,56 @@ private def nameLoad (id : String) : Json :=
 
 private def assignStmt (target value : Json) : Json :=
   Json.mkObj [("node_type", Json.str "Assign"), ("target", target), ("value", value)]
+
+private def noneConst : Json :=
+  Json.mkObj [("node_type", Json.str "Constant"), ("value", Json.null)]
+
+/-- `None` whose Lean value is `()` (`Unit`), matching TypeInfer's `.none → Unit`. The default
+`None` constant emits `Option.none`, which does not unify with a `Unit` parameter. Used for
+`__exit__(None, None, None)` where unused params infer as Unit. -/
+private def unitNone : Json :=
+  noneConst.setObjVal! "_as_unit" (Json.bool true)
+
+private def unaryNot (operand : Json) : Json :=
+  Json.mkObj [("node_type", Json.str "UnaryOp"), ("op", Json.str "not"), ("operand", operand)]
+
+/-- Python `bool(e)` as IR: `not (not e)`. Always `Bool`, keeps truthiness. -/
+private def asBool (e : Json) : Json := unaryNot (unaryNot e)
+
+private def emptyKeywords : Json := Json.mkObj []
+
+private def callNode (func : Json) (args : Array Json) : Json :=
+  Json.mkObj [("node_type", Json.str "Call"), ("func", func),
+    ("args", Json.arr args), ("keywords", emptyKeywords)]
+
+private def attrNode (value : Json) (attr : String) : Json :=
+  Json.mkObj [("node_type", Json.str "Attribute"), ("value", value), ("attr", Json.str attr)]
+
+private def exprStmt (value : Json) : Json :=
+  Json.mkObj [("node_type", Json.str "Expr"), ("value", value)]
+
+private def breakStmt : Json := Json.mkObj [("node_type", Json.str "Break")]
+
+private def tryFinally (body finalbody : Array Json) : Json :=
+  Json.mkObj [("node_type", Json.str "Try"), ("body", Json.arr body),
+    ("handlers", Json.arr #[]), ("orelse", Json.arr #[]), ("finalbody", Json.arr finalbody)]
+
+private def tupleNode (elts : Array Json) : Json :=
+  if elts.size == 1 then elts[0]!
+  else Json.mkObj [("node_type", Json.str "Tuple"), ("elts", Json.arr elts)]
+
+/-- A tuple *target* for a threaded call. A 1-tuple collapses to the name (plain assign). -/
+private def unpackTuple (elts : Array Json) : Json :=
+  let t := tupleNode elts
+  if jsonNodeType? t == some "Tuple" then t.setObjVal! "_thread_unpack" (Json.bool true)
+  else t
+
+/-- Body of a `FunctionDef` as a JSON array, for walkers that skip `FunctionDef` nodes. -/
+private def fnBody (fn : Json) : Json :=
+  Json.arr ((fn.getObjValAs? (Array Json) "body").toOption.getD #[])
+
+private def returnStmt (value : Option Json) : Json :=
+  Json.mkObj [("node_type", Json.str "Return"), ("value", value.getD Json.null)]
 
 private def isTupleTarget (json : Json) : Bool :=
   jsonNodeType? json == some "Tuple" || jsonNodeType? json == some "List"
@@ -148,6 +208,14 @@ private partial def hasWalrusUnder (context : String) (json : Json) : Bool :=
     match ((json.getObjValAs? (Array Json) "values").toOption.getD #[]).toList with
     | [] => false
     | v0 :: rest => hasWalrusUnder context v0 || rest.any (fun v => jsonContainsNodeType v ["NamedExpr"])
+  else if context == "IfExp" && jsonNodeType? json == some "IfExp" then
+    -- The test always runs; only the branches are conditional.
+    let test := (json.getObjVal? "test").toOption.getD Json.null
+    let body := (json.getObjVal? "body").toOption.getD Json.null
+    let orelse := (json.getObjVal? "orelse").toOption.getD Json.null
+    hasWalrusUnder context test
+      || jsonContainsNodeType body ["NamedExpr"]
+      || jsonContainsNodeType orelse ["NamedExpr"]
   else if jsonNodeType? json == some context && jsonContainsNodeType json ["NamedExpr"] then true
   else match json with
     | .arr elems => elems.any (hasWalrusUnder context)
@@ -592,6 +660,178 @@ def unfoldWalrusAnd (stmts : Array Json) : DesugarM (Array Json) := do
     | _, _ => out := out.push stmt
   return out
 
+/-! ### Unfolding a conditionally-evaluated walrus in an `or`-test
+
+`if A or (x := E): BODY` cannot hoist `x = E` (E must not run when A is truthy). Unfold to a `Bool`
+flag that each operand sets at its short-circuit position: `take = bool(A); if not take: x = E;
+take = bool(x); if take: BODY`. The `while` analogue uses `break` when `take` stays false. -/
+
+private def boolTakeAssign (name : String) (e : Json) : Json :=
+  assignStmt (nameLoad name) (asBool e)
+
+/-- Walrus targets under `j` (the assignment names). Function-scoped in Python; Lean needs a
+binding at the enclosing statement-list, because the body may mention the name even when the
+walrus itself did not run (`return 1 if flag else n`). -/
+private partial def namedExprTargets (j : Json) : Array Json :=
+  if jsonNodeType? j == some "NamedExpr" then
+    match j.getObjVal? "target" with | .ok t => #[t] | _ => #[]
+  else match j with
+    | .arr xs => xs.foldl (fun acc e => acc ++ namedExprTargets e) #[]
+    | .obj fs => fs.toList.foldl (fun acc (_, v) => acc ++ namedExprTargets v) #[]
+    | _ => #[]
+
+private def dummyWalrusInits (values : List Json) : Array Json :=
+  Id.run do
+    let mut seen : Array String := #[]
+    let mut out : Array Json := #[]
+    for v in values do
+      for t in namedExprTargets v do
+        let .ok id := t.getObjValAs? String "id" | continue
+        unless seen.contains id do
+          seen := seen.push id
+          out := out.push (assignStmt t noneConst)
+    return out
+
+/-- `if <or of `values`>: body else orelse`. `none` if a walrus sits under a further conditional. -/
+partial def buildOrChainIf (values : List Json) (body orelse : Array Json) :
+    DesugarM (Option (Array Json)) := do
+  let hasW (j : Json) : Bool := jsonContainsNodeType j ["NamedExpr"]
+  let take ← freshVar "__or_"
+  let mut stmts : Array Json := dummyWalrusInits values
+  let mut first := true
+  for op in values do
+    if hasW op then
+      unless walrusUnconditional op do return none
+      let (op', pre) ← hoistWalrusExpr op
+      if first then
+        stmts := stmts ++ pre
+        stmts := stmts.push (boolTakeAssign take op')
+        first := false
+      else
+        let guarded := pre.push (boolTakeAssign take op')
+        stmts := stmts.push (ifNoElse (unaryNot (nameLoad take)) guarded)
+    else if first then
+      stmts := stmts.push (boolTakeAssign take op)
+      first := false
+    else
+      stmts := stmts.push (ifNoElse (unaryNot (nameLoad take)) #[boolTakeAssign take op])
+  let test := nameLoad take
+  let last := Json.mkObj [("node_type", .str "If"), ("test", test),
+    ("body", Json.arr body), ("orelse", Json.arr orelse)]
+  return some (stmts.push last)
+
+/-- `while <or of `values`>: body` → `while True:` with a `take` flag and `if not take: break`. -/
+partial def buildOrChainWhile (values : List Json) (body : Array Json) :
+    DesugarM (Option (Array Json)) := do
+  let hasW (j : Json) : Bool := jsonContainsNodeType j ["NamedExpr"]
+  let take ← freshVar "__or_"
+  let mut pre : Array Json := #[]
+  let mut first := true
+  for op in values do
+    if hasW op then
+      unless walrusUnconditional op do return none
+      let (op', stmts) ← hoistWalrusExpr op
+      if first then
+        pre := (pre ++ stmts).push (boolTakeAssign take op')
+        first := false
+      else
+        pre := pre.push (ifNoElse (unaryNot (nameLoad take)) (stmts.push (boolTakeAssign take op')))
+    else if first then
+      pre := pre.push (boolTakeAssign take op)
+      first := false
+    else
+      pre := pre.push (ifNoElse (unaryNot (nameLoad take)) #[boolTakeAssign take op])
+  let brk := ifNoElse (unaryNot (nameLoad take)) #[breakStmt]
+  return some (dummyWalrusInits values ++ #[whileTrue (pre.push brk ++ body)])
+
+/-- Unfold `if`/`while` whose test is an `or` containing a conditionally-evaluated walrus. -/
+def unfoldWalrusOr (stmts : Array Json) : DesugarM (Array Json) := do
+  let mut out : Array Json := #[]
+  for stmt in stmts do
+    let isOrWalrusTest : Option (Array Json) := do
+      let test ← (stmt.getObjVal? "test").toOption
+      guard (jsonNodeType? test == some "BoolOp"
+             && (test.getObjValAs? String "op").toOption == some "or"
+             && jsonContainsNodeType test ["NamedExpr"])
+      (test.getObjValAs? (Array Json) "values").toOption
+    match jsonNodeType? stmt, isOrWalrusTest with
+    | some "If", some values =>
+        let orelse := (stmt.getObjValAs? (Array Json) "orelse").toOption.getD #[]
+        let body := (stmt.getObjValAs? (Array Json) "body").toOption.getD #[]
+        match ← buildOrChainIf values.toList body orelse with
+        | some newStmts => out := out ++ newStmts
+        | none => out := out.push stmt
+    | some "While", some values =>
+        let body := (stmt.getObjValAs? (Array Json) "body").toOption.getD #[]
+        match ← buildOrChainWhile values.toList body with
+        | some newStmts => out := out ++ newStmts
+        | none => out := out.push stmt
+    | _, _ => out := out.push stmt
+  return out
+
+/-! ### `while (x := e):` / `while (x := e) > 0:` — the test re-evaluates each iteration.
+
+Hoisting once would run `e` only on entry. Unfold to `while True: x = e; if not test: break; body`
+when every walrus in the test is unconditional within the test (an `and`/`or` of walruses is
+handled by the dedicated unfolds above). -/
+
+def unfoldWhileWalrus (stmts : Array Json) : DesugarM (Array Json) := do
+  let mut out : Array Json := #[]
+  for stmt in stmts do
+    if jsonNodeType? stmt == some "While" then
+      if let .ok test := stmt.getObjVal? "test" then
+        if jsonContainsNodeType test ["NamedExpr"] then
+          -- Leave `and`/`or` tests for the dedicated unfolds (or a later refusal).
+          let isBool := jsonNodeType? test == some "BoolOp"
+          if !isBool && walrusUnconditional test then
+            let (test', prelude) ← hoistWalrusExpr test
+            let body := (stmt.getObjValAs? (Array Json) "body").toOption.getD #[]
+            let guarded := prelude.push (ifNoElse (unaryNot test') #[breakStmt]) ++ body
+            out := out.push (whileTrue guarded)
+            continue
+    out := out.push stmt
+  return out
+
+/-! ### IfExp whose *branch* contains a walrus
+
+`x = (y := e) if c else z` cannot hoist `y = e` (it must not run when `c` is false). Split the
+enclosing statement: `if c: x = (y := e)` else `x = z`, after which ordinary hoisting binds `y`.
+Only the statement's once-evaluated field being *itself* the IfExp is rewritten. -/
+
+def unfoldIfExpWalrus (stmts : Array Json) : DesugarM (Array Json) := do
+  let mut out : Array Json := #[]
+  for stmt in stmts do
+    let rewritten : Option Json := do
+      let field ← hoistableField stmt
+      let expr ← (stmt.getObjVal? field).toOption
+      guard (jsonNodeType? expr == some "IfExp")
+      let body ← (expr.getObjVal? "body").toOption
+      let orelse ← (expr.getObjVal? "orelse").toOption
+      guard (jsonContainsNodeType body ["NamedExpr"] || jsonContainsNodeType orelse ["NamedExpr"])
+      let test ← (expr.getObjVal? "test").toOption
+      -- A walrus in the test is unconditional and will be hoisted; don't split for that alone.
+      guard (jsonContainsNodeType body ["NamedExpr"] || jsonContainsNodeType orelse ["NamedExpr"])
+      let thenStmt := stmt.setObjVal! field body
+      let elseStmt := stmt.setObjVal! field orelse
+      -- Names the enclosing Assign binds escape the `if` (`return x` after `x = a if c else b`).
+      -- Stamp them so codegen hoists `let mut x := default` — the Python pre-pass that normally
+      -- fills `if_assigned_names` ran before this If existed.
+      let escape : Array Json :=
+        match jsonNodeType? stmt with
+        | some "Assign" | some "AnnAssign" =>
+            match (stmt.getObjVal? "target").toOption.bind (fun t =>
+                (t.getObjValAs? String "id").toOption) with
+            | some id => #[Json.str id]
+            | none => #[]
+        | _ => #[]
+      pure (Json.mkObj [("node_type", .str "If"), ("test", test),
+        ("body", Json.arr #[thenStmt]), ("orelse", Json.arr #[elseStmt]),
+        ("if_assigned_names", Json.arr escape)])
+    match rewritten with
+    | some s => out := out.push s
+    | none => out := out.push stmt
+  return out
+
 /-- The `InfiniteIter` a `for` header iterates over, if any, with the call's arguments. -/
 private def infiniteIter? (iter : Json) : Option (Libraries.InfiniteIter × Array Json) := do
   guard (jsonNodeType? iter == some "Call")
@@ -665,7 +905,7 @@ contract is documented in `PyGens/UseCases/ListComp.lean` (`imperativeComprehens
 comprehension in a position this can't reach is rejected there with a clear message. -/
 
 private partial def anyValueMutate (j : Json) : Bool :=
-  isValueMutateCall j ||
+  jsonNodeType? j == some "NamedExpr" || isValueMutateCall j ||
     (match j with
      | .arr xs => xs.any anyValueMutate
      | .obj fs => fs.toList.any (fun (_, v) => anyValueMutate v)
@@ -695,7 +935,7 @@ returning the `acc = []; for …` statements. Does not descend into a conditiona
 is per-branch, so its own error is clearer). -/
 private partial def unfoldMutatingCompExpr (expr : Json) : DesugarM (Json × Array Json) := do
   if #["ListComp", "GeneratorExp"].contains (jsonNodeType? expr |>.getD "")
-     && ((expr.getObjVal? "elt").toOption.map anyValueMutate |>.getD false) then
+     && anyValueMutate expr then
     let elt := (expr.getObjVal? "elt").toOption.getD Json.null
     let gens := (expr.getObjValAs? (Array Json) "generators").toOption.getD #[]
     let name ← freshVar "__comp_"
@@ -838,6 +1078,409 @@ private partial def rewriteDefaultFactory (facts : List (String × Json)) : Json
       | none => j
     else j
 
+/-! ### `with` → `try`/`finally` + `__enter__`/`__exit__` -/
+
+/-- One `with` item: `mgr = ctx; [x =] mgr.__enter__(); try: body finally: mgr.__exit__(None, None, None)`. -/
+private def wrapWithItem (item : Json) (body : Array Json) : DesugarM (Array Json) := do
+  let ctx := (item.getObjVal? "context_expr").toOption.getD Json.null
+  let optVars := (item.getObjVal? "optional_vars").toOption
+  let mgr ← freshVar "__with_mgr_"
+  let mgrN := nameLoad mgr
+  let enter := callNode (attrNode mgrN "__enter__") #[]
+  let exitCall := callNode (attrNode mgrN "__exit__") #[unitNone, unitNone, unitNone]
+  let enterStmt :=
+    match optVars with
+    | some v => if v.isNull then exprStmt enter else assignStmt v enter
+    | none => exprStmt enter
+  return #[assignStmt mgrN ctx, enterStmt, tryFinally body #[exprStmt exitCall]]
+
+/-- Expand every `With` in a statement list, innermost items last. -/
+def unfoldWith (stmts : Array Json) : DesugarM (Array Json) := do
+  let mut out := #[]
+  for stmt in stmts do
+    unless jsonNodeType? stmt == some "With" do
+      out := out.push stmt
+      continue
+    let items := (stmt.getObjValAs? (Array Json) "items").toOption.getD #[]
+    let body := (stmt.getObjValAs? (Array Json) "body").toOption.getD #[]
+    if items.isEmpty then
+      out := out ++ body
+      continue
+    let mut acc := body
+    for item in items.reverse do
+      acc ← wrapWithItem item acc
+    out := out ++ acc
+  return out
+
+/-! ### Mutating `global`: thread the name through the module call graph -/
+
+private def pushUnique (xs : Array String) (x : String) : Array String :=
+  if xs.contains x then xs else xs.push x
+
+private def appendUnique (xs ys : Array String) : Array String :=
+  ys.foldl pushUnique xs
+
+private partial def targetNames (t : Json) : Array String :=
+  match jsonNodeType? t with
+  | some "Name" => match (t.getObjValAs? String "id").toOption with | some id => #[id] | none => #[]
+  | some "Tuple" | some "List" =>
+      ((t.getObjValAs? (Array Json) "elts").toOption.getD #[]).foldl
+        (fun acc e => appendUnique acc (targetNames e)) #[]
+  | _ => #[]
+
+/-- `Global` names declared in this scope (not nested function/class bodies). -/
+private partial def ownGlobalNames (json : Json) : Array String :=
+  match jsonNodeType? json with
+  | some "FunctionDef" | some "ClassDef" | some "Lambda" => #[]
+  | some "Global" => (json.getObjValAs? (Array String) "names").toOption.getD #[]
+  | _ => match json with
+    | .arr xs => xs.foldl (fun acc e => appendUnique acc (ownGlobalNames e)) #[]
+    | .obj fs => fs.toList.foldl (fun acc (_, v) => appendUnique acc (ownGlobalNames v)) #[]
+    | _ => #[]
+
+private partial def targetRootName (t : Json) : Option String :=
+  match jsonNodeType? t with
+  | some "Name" => (t.getObjValAs? String "id").toOption
+  | some "Subscript" | some "Attribute" => (t.getObjVal? "value").toOption.bind targetRootName
+  | _ => none
+
+/-- Does `json` rebind or in-place-mutate `name`, not descending into nested defs. -/
+private partial def ownMutatesName (json : Json) (name : String) : Bool :=
+  match jsonNodeType? json with
+  | some "FunctionDef" | some "ClassDef" | some "Lambda" => false
+  | some "Assign" | some "AugAssign" | some "AnnAssign" =>
+      (json.getObjVal? "target").toOption.any (targetRootName · == some name)
+  | some "Delete" =>
+      ((json.getObjValAs? (Array Json) "targets").toOption.getD #[]).any
+        (targetRootName · == some name)
+  | some "Call" =>
+      match json.getObjVal? "func" with
+      | .ok func =>
+          jsonNodeType? func == some "Attribute"
+            && (func.getObjVal? "value").toOption.any (targetRootName · == some name)
+      | _ => false
+  | _ => match json with
+    | .arr xs => xs.any (ownMutatesName · name)
+    | .obj fs => fs.toList.any (fun (_, v) => ownMutatesName v name)
+    | _ => false
+
+private partial def ownMentionsName (json : Json) (name : String) : Bool :=
+  match jsonNodeType? json with
+  | some "FunctionDef" | some "ClassDef" | some "Lambda" => false
+  | some "Name" => json.getObjValAs? String "id" == .ok name
+  | _ => match json with
+    | .arr xs => xs.any (ownMentionsName · name)
+    | .obj fs => fs.toList.any (fun (_, v) => ownMentionsName v name)
+    | _ => false
+
+private def isCallToName (name : String) (json : Json) : Bool :=
+  jsonNodeType? json == some "Call" &&
+    (match json.getObjVal? "func" with
+     | .ok f => jsonNodeType? f == some "Name" && f.getObjValAs? String "id" == .ok name
+     | _ => false)
+
+private partial def containsCallToName (name : String) (json : Json) : Bool :=
+  if jsonNodeType? json == some "FunctionDef" || jsonNodeType? json == some "ClassDef" then false
+  else if isCallToName name json then true
+  else match json with
+    | .arr xs => xs.any (containsCallToName name)
+    | .obj fs => fs.toList.any (fun (_, v) => containsCallToName name v)
+    | _ => false
+
+private def callsAny (json : Json) (names : Array String) : Bool :=
+  names.any (containsCallToName · json)
+
+private partial def usedAsValueName (old : String) (json : Json) : Bool :=
+  match json with
+  | .arr xs => xs.any (usedAsValueName old)
+  | .obj fs =>
+      if isCallToName old json then
+        fs.toList.any (fun (k, v) => k != "func" && usedAsValueName old v)
+      else if jsonNodeType? json == some "Name" && json.getObjValAs? String "id" == .ok old then true
+      else fs.toList.any (fun (_, v) => usedAsValueName old v)
+  | _ => false
+
+private partial def stripGlobalStmts (json : Json) : Json :=
+  match json with
+  | .arr xs => Json.arr (xs.filter (jsonNodeType? · != some "Global") |>.map stripGlobalStmts)
+  | .obj fs =>
+      if jsonNodeType? json == some "FunctionDef" || jsonNodeType? json == some "ClassDef" then json
+      else Json.mkObj (fs.toList.map fun (k, v) => (k, stripGlobalStmts v))
+  | _ => json
+
+private partial def hasValuedReturnOwn (json : Json) : Bool :=
+  if jsonNodeType? json == some "FunctionDef" then false
+  else if jsonNodeType? json == some "Return" then
+    (json.getObjVal? "value").toOption.any (fun v => !v.isNull)
+  else match json with
+    | .arr xs => xs.any hasValuedReturnOwn
+    | .obj fs => fs.toList.any (fun (_, v) => hasValuedReturnOwn v)
+    | _ => false
+
+private partial def threadReturnsOwn (threaded : Array String) (hasValue : Bool) (json : Json) : Json :=
+  if jsonNodeType? json == some "FunctionDef" then json
+  else if jsonNodeType? json == some "Return" then
+    let gs := threaded.map nameLoad
+    match json.getObjVal? "value" with
+    | .ok value =>
+        if hasValue && !value.isNull then returnStmt (tupleNode (#[value] ++ gs))
+        else returnStmt (tupleNode gs)
+    | _ => returnStmt (tupleNode gs)
+  else match json with
+    | .arr xs => Json.arr (xs.map (threadReturnsOwn threaded hasValue))
+    | .obj fs => Json.mkObj (fs.toList.map fun (k, v) => (k, threadReturnsOwn threaded hasValue v))
+    | _ => json
+
+private def extraArgNode (name : String) : Json :=
+  Json.mkObj [("node_type", Json.str "arg"), ("arg", Json.str name),
+    ("annotation", Json.null)]
+
+private def addParams (fn : Json) (extra : Array String) : Json :=
+  match fn.getObjVal? "args" with
+  | .ok argsObj =>
+      let existing := (argsObj.getObjValAs? (Array Json) "args").toOption.getD #[]
+      let argsObj := argsObj.setObjVal! "args" (Json.arr (existing ++ extra.map extraArgNode))
+      fn.setObjVal! "args" argsObj
+  | _ => fn
+
+private def retargetCallSame (call : Json) (extra : Array String) : Json :=
+  let args := (call.getObjValAs? (Array Json) "args").toOption.getD #[]
+  call.setObjVal! "args" (Json.arr (args ++ extra.map nameLoad))
+
+/-- Replace each call to `old` inside `expr` with a temp, returning assignments that rebind `threaded`. -/
+private partial def hoistGlobalCalls (old : String) (extra threaded : Array String) (hasValue : Bool)
+    (expr : Json) : DesugarM (Json × Array Json) := do
+  if isCallToName old expr then
+    unless hasValue do
+      throw s!"function '{old}' mutates a global and returns no value but is used as one."
+    let args := (expr.getObjValAs? (Array Json) "args").toOption.getD #[]
+    let mut rewritten := #[]
+    let mut prelude := #[]
+    for arg in args do
+      let (arg, pre) ← hoistGlobalCalls old extra threaded hasValue arg
+      rewritten := rewritten.push arg
+      prelude := prelude ++ pre
+    let call := retargetCallSame (expr.setObjVal! "args" (Json.arr rewritten)) extra
+    let tmp ← freshVar "__gthr_"
+    let tgt := unpackTuple (#[nameLoad tmp] ++ threaded.map nameLoad)
+    return (nameLoad tmp, prelude.push (assignStmt tgt call))
+  match expr with
+  | .arr xs =>
+      let mut out := #[]
+      let mut pre := #[]
+      for x in xs do
+        let (x, p) ← hoistGlobalCalls old extra threaded hasValue x
+        out := out.push x; pre := pre ++ p
+      return (Json.arr out, pre)
+  | .obj fs =>
+      let mut rw := []
+      let mut pre := #[]
+      for (k, v) in fs.toList do
+        let (v, p) ← hoistGlobalCalls old extra threaded hasValue v
+        pre := pre ++ p; rw := rw ++ [(k, v)]
+      return (Json.mkObj rw, pre)
+  | _ => return (expr, #[])
+
+private partial def callInsideBad (old : String) (json : Json) : Bool :=
+  let nt := jsonNodeType? json |>.getD ""
+  if ["Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"].contains nt
+      && containsCallToName old json then true
+  else match json with
+    | .arr xs => xs.any (callInsideBad old)
+    | .obj fs => fs.toList.any (fun (_, v) => callInsideBad old v)
+    | _ => false
+
+/-- Rewrite calls to `old` in a statement list, rebinding `threaded` at each one. -/
+private partial def rewriteGlobalStmts (old : String) (extra threaded : Array String) (hasValue : Bool)
+    (stmts : Array Json) : DesugarM (Array Json) := do
+  let mut out := #[]
+  for stmt in stmts do
+    if jsonNodeType? stmt == some "FunctionDef" || jsonNodeType? stmt == some "ClassDef" then
+      out := out.push stmt
+      continue
+    unless containsCallToName old stmt do
+      out := out.push stmt
+      continue
+    if callInsideBad old stmt then
+      throw s!"call to '{old}' (which mutates a global) inside a comprehension or lambda \
+        cannot rebind the threaded state."
+    if jsonNodeType? stmt == some "While" then
+      if let .ok test := stmt.getObjVal? "test" then
+        if containsCallToName old test then
+          let (test', prelude) ← hoistGlobalCalls old extra threaded hasValue test
+          let body := (stmt.getObjValAs? (Array Json) "body").toOption.getD #[]
+          let newBody := prelude ++ #[ifNoElse (unaryNot test') #[breakStmt]] ++ body
+          let newBody ← rewriteGlobalStmts old extra threaded hasValue newBody
+          out := out.push (whileTrue newBody)
+          continue
+    if jsonNodeType? stmt == some "Expr" then
+      if let .ok value := stmt.getObjVal? "value" then
+        if isCallToName old value then
+          let call := retargetCallSame value extra
+          let tgt := unpackTuple <|
+            (if hasValue then #[nameLoad "_"] else #[]) ++ threaded.map nameLoad
+          out := out.push (assignStmt tgt call)
+          continue
+    if jsonNodeType? stmt == some "Assign" then
+      if let .ok value := stmt.getObjVal? "value" then
+        if isCallToName old value then
+          unless hasValue do
+            throw s!"function '{old}' returns no value but its result is assigned."
+          let .ok target := stmt.getObjVal? "target"
+            | throw "Assign is missing a 'target'"
+          let call := retargetCallSame value extra
+          let tgt := unpackTuple (#[target] ++ threaded.map nameLoad)
+          out := out.push (assignStmt tgt call)
+          continue
+    -- Recurse into statement-list fields; hoist calls out of other expression fields.
+    let mut stmt := stmt
+    let mut prelude := #[]
+    for (key, value) in (stmt.getObj?.toOption.getD ∅).toList do
+      if #["body", "orelse", "finalbody"].contains key then
+        match value with
+        | .arr block =>
+            let block ← rewriteGlobalStmts old extra threaded hasValue block
+            stmt := stmt.setObjVal! key (Json.arr block)
+        | _ => pure ()
+      else if key == "handlers" then
+        match value with
+        | .arr hs =>
+            let hs ← hs.mapM fun h => do
+              match h.getObjValAs? (Array Json) "body" with
+              | .ok b => pure (h.setObjVal! "body" (Json.arr (← rewriteGlobalStmts old extra threaded hasValue b)))
+              | _ => pure h
+            stmt := stmt.setObjVal! key (Json.arr hs)
+        | _ => pure ()
+      else if containsCallToName old value then
+        let (value, pre) ← hoistGlobalCalls old extra threaded hasValue value
+        prelude := prelude ++ pre
+        stmt := stmt.setObjVal! key value
+    out := out ++ prelude
+    out := out.push stmt
+  return out
+
+/-- True of a `ClassDef` that contains a method mutating a module global. -/
+private def classMutatesGlobal (cls : Json) (mutated : Array String) : Bool :=
+  let body := (cls.getObjValAs? (Array Json) "body").toOption.getD #[]
+  body.any fun m =>
+    jsonNodeType? m == some "FunctionDef" &&
+      mutated.any fun g => (ownGlobalNames (fnBody m)).contains g && ownMutatesName (fnBody m) g
+
+/-- Python `def main` keeps that name when there is no `__main__` guard; with a guard the
+pre-pass renames it to `main'` so the guard can own Lean's entry `main`. Neither should
+change signature: extras are seeded as locals from the module defs. -/
+private def isEntryMain (name : String) : Bool := name == "main" || name == "main'"
+
+/-- Thread mutated module globals through every top-level function in their call-graph component. -/
+def threadModuleGlobals (json : Json) : DesugarM Json := do
+  unless jsonNodeType? json == some "Module" do return json
+  let body := (json.getObjValAs? (Array Json) "body").toOption.getD #[]
+  let funcs := body.filter (jsonNodeType? · == some "FunctionDef")
+  -- Direct mutators: `global g` plus a write to `g`.
+  let mut mutated : Array String := #[]
+  let mut writers : Array String := #[]
+  for fn in funcs do
+    let .ok name := fn.getObjValAs? String "name" | continue
+    let gs := ownGlobalNames (fnBody fn)
+    for g in gs do
+      if ownMutatesName (fnBody fn) g then
+        mutated := pushUnique mutated g
+        writers := pushUnique writers name
+  if mutated.isEmpty then return json
+  for stmt in body do
+    if jsonNodeType? stmt == some "ClassDef" && classMutatesGlobal stmt mutated then
+      throw s!"`global` that mutates {mutated} from a class method is unsupported: \
+        thread the name through a module-level function instead."
+  -- Component = functions that mention a mutated global, plus every caller of the component.
+  let mentions (fn : Json) : Bool := mutated.any (ownMentionsName (fnBody fn))
+  let mut component : Array String :=
+    funcs.filterMap fun fn =>
+      let n := (fn.getObjValAs? String "name").toOption.getD ""
+      if n != "" && (mentions fn || writers.contains n) then some n else none
+  let mut changed := true
+  while changed do
+    changed := false
+    for fn in funcs do
+      let .ok n := fn.getObjValAs? String "name" | continue
+      if !component.contains n && callsAny (fnBody fn) component then
+        component := pushUnique component n
+        changed := true
+  -- Only *threaded* callees (not `main`) change signature; a value-use of those is unsupported.
+  let threadedFns := component.filter (fun n => !isEntryMain n)
+  for n in threadedFns do
+    if usedAsValueName n (Json.arr body) then
+      throw s!"function '{n}' mutates a module global and is used as a value; unsupported."
+  let extra := mutated
+  let hasVal (n : String) : Bool :=
+    (funcs.find? (·.getObjValAs? String "name" == .ok n)).any (fun fn => hasValuedReturnOwn (fnBody fn))
+  -- Rewrite each component function.
+  let mut rewrittenFns : Std.HashMap String Json := {}
+  for fn in funcs do
+    let .ok n := fn.getObjValAs? String "name" | continue
+    unless component.contains n do continue
+    if isEntryMain n then
+      -- Keep `main`'s signature (`IO Unit` after codegen). Locals shadow the module defs.
+      let seed := extra.map fun g => assignStmt (nameLoad g) (nameLoad g)
+      let mut bodyStmts :=
+        match stripGlobalStmts (fnBody fn) with
+        | .arr xs => xs
+        | _ => #[]
+      bodyStmts := seed ++ bodyStmts
+      for callee in threadedFns do
+        bodyStmts ← rewriteGlobalStmts callee extra extra (hasVal callee) bodyStmts
+      rewrittenFns := rewrittenFns.insert n (fn.setObjVal! "body" (Json.arr bodyStmts))
+      continue
+    let hv := hasValuedReturnOwn (fnBody fn)
+    if hv && !statementListDefinitelyReturns ((fn.getObjValAs? (Array Json) "body").toOption.getD #[]).toList then
+      throw s!"function '{n}' mutates a global and can fall off the end; give it an explicit `return`."
+    let mut fn' := addParams (fn.setObjVal! "body" (stripGlobalStmts (fnBody fn))) extra
+    let mut bodyStmts := (fn'.getObjValAs? (Array Json) "body").toOption.getD #[]
+    for callee in threadedFns do
+      bodyStmts ← rewriteGlobalStmts callee extra extra (hasVal callee) bodyStmts
+    let bodyJson := threadReturnsOwn extra hv (Json.arr bodyStmts)
+    let bodyJson := match bodyJson with
+      | .arr stmts =>
+          if statementListDefinitelyReturns stmts.toList then Json.arr stmts
+          else Json.arr (stmts.push (returnStmt (some (tupleNode (extra.map nameLoad)))))
+      | other => other
+    -- Drop a declared return annotation: threading changes the result to a tuple.
+    fn' := (fn'.setObjVal! "body" bodyJson).setObjVal! "returns" Json.null
+    rewrittenFns := rewrittenFns.insert n fn'
+  -- A `__main__` guard that calls a threaded function (not Python `main`) must seed extras
+  -- as locals, then pass them. A guard that only calls `main()` is left alone (`main` seeds).
+  let rewriteTop (stmts : Array Json) : DesugarM (Array Json) := do
+    let mut s := stmts
+    let mut touched := false
+    for callee in threadedFns do
+      if s.any (containsCallToName callee) then
+        s ← rewriteGlobalStmts callee extra extra (hasVal callee) s
+        touched := true
+    if touched then
+      let seed := extra.map fun g => assignStmt (nameLoad g) (nameLoad g)
+      s := seed ++ s
+    return s
+  let mut newBody := #[]
+  for stmt in body do
+    match jsonNodeType? stmt, (stmt.getObjValAs? String "name").toOption with
+    | some "FunctionDef", some n =>
+        newBody := newBody.push (rewrittenFns.get? n |>.getD stmt)
+    | some "ClassDef", _ =>
+        newBody := newBody.push stmt
+    | _, _ =>
+        if callsAny stmt threadedFns then
+          if jsonNodeType? stmt == some "If"
+              && (stmt.getObjValAs? Bool "is_main_guard").toOption == some true then
+            let b := (stmt.getObjValAs? (Array Json) "body").toOption.getD #[]
+            let b ← rewriteTop b
+            newBody := newBody.push (stmt.setObjVal! "body" (Json.arr b))
+          else
+            throw s!"a top-level statement calls a function that mutates a module global \
+              ({", ".intercalate extra.toList}); call it from `main` (or another function) so \
+              the name can be threaded."
+        else
+          newBody := newBody.push stmt
+  return json.setObjVal! "body" (Json.arr newBody)
+
 /-- Run every desugaring over one translation request's AST. -/
 def desugarAst (json : Json) : Except String Json := do
   let json := rewriteZipCount json
@@ -849,12 +1492,17 @@ def desugarAst (json : Json) : Except String Json := do
     let json ← rewriteStatementLists splitIndependentTupleAssign json
     let json ← rewriteStatementLists flattenForTargets json
     let json ← rewriteStatementLists unrollInfiniteIter json
-    let json ← rewriteStatementLists unfoldWalrusAnd json
-    let json ← rewriteStatementLists hoistWalrus json
+    let json ← rewriteStatementLists unfoldWith json
     let json ← rewriteStatementLists unfoldMutatingComprehension json
+    let json ← rewriteStatementLists unfoldWalrusAnd json
+    let json ← rewriteStatementLists unfoldWalrusOr json
+    let json ← rewriteStatementLists unfoldWhileWalrus json
+    let json ← rewriteStatementLists unfoldIfExpWalrus json
+    let json ← rewriteStatementLists hoistWalrus json
     let json ← rewriteStatementLists hoistShortCircuitMutator json
     let json ← rewriteStatementLists hoistConditionalMutator json
-    rewriteStatementLists hoistMutatingCalls json
-  return (← pass.run 0).1
+    let json ← rewriteStatementLists hoistMutatingCalls json
+    threadModuleGlobals json
+  return packVariadicCalls (← pass.run 0).1
 
 end PastaLean

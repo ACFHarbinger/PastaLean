@@ -8,10 +8,13 @@ something is found to be missing.
 Roadmap (from the CrossHair / search-based testing / hybrid fuzzing research). Done: coverage-guided
 search over an instrumented copy (`Coverage.lean`, `Instrument.lean`, `PyArb.mutate`, branch distance +
 operand splicing), `partial def`s instrumented as unsafe copies (one mutual block), distances for floats,
-list `==`, set `==` and list membership, plateau solving (`solvePlateau`: the closest inputs to unreached
-branches keep their shape, `grind` solves their integer leaves), input-to-state splicing (operands filed
-per branch; new-coverage and closest-yet inputs queue splices, `CovState.pending`) and `taste?` proving
-obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Next:
+list `==`, set `==`, list/`HashMap`/`PySet` membership, `Nat.ble`/`Int.decLe`, `%` (`distModEq`), and
+`≠`; operand `let`-binding so a distance thunk does not re-evaluate the decision; guard-directed
+generation (`sorted`, ranges `a < x < b`, nonempty / `len ≥ n`, membership constants); plateau solving (`solvePlateau`: the
+closest inputs to unreached branches keep their shape, `grind` solves their integer leaves),
+input-to-state splicing (operands filed per branch; new-coverage and closest-yet inputs queue splices,
+`CovState.pending`) and `taste?` proving obligations no witness violates (`tasteProves`, also in
+`refute?`/`#refute`). Next:
 - **SMT step (`--smt`, `Refute/Smt.lean`, `docs/smt.md`)**: off by default. Keep one solver process
   alive per backend (`push`/`pop`) instead of a spawn per query (~80 ms of the ~90 ms median); translate
   `List Int` binders as SMT sequences (cvc5 `Seq`) so list-shaped obligations get models too; `str(n)` /
@@ -25,27 +28,19 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   (`sorted(xs) == xs`, a `sum`) still has only the final comparison's distance.
 - **Structurally/well-founded recursive definitions** are still called uninstrumented (their compiled
   code is not in the environment); only `partial` ones are copied.
-- **Distances must not change the program's observable behaviour.** `a and b` / `a or b` distances now
-  short-circuit like the program, and errors a distance records are discarded; a distance over a
-  comparison whose operands are expensive (a library call) still re-evaluates them: cache the operands
-  the decision computed instead of recomputing them in the thunk.
 - **Choice-sequence shrinking and mutation** (Hypothesis/Zest): one representation for generate,
   mutate and shrink.
-- **Distances for more operators.** `≠` (`Ne`) had none, so every inequality was a blind search
-  (`n * n ≠ 1764`: 70k tests → 78 once added, with distance-scaled `PyArb.climb` moves). Check the other
-  decision shapes the same way: `Nat.ble`/`Int.decLe` forms, `%`, membership in a `Std.HashMap`/`PySet`.
 - **Mutation benchmark** (`PastaBench/pbt_bench/mutants.py`): the main measure from now on — kill rate
-  over mutants whose contract a test input violates (58/58 at 80 problems × 2), and originals refuted
-  (5/80, all listed in `contract_gaps.json`: missing `Requires` such as "adjacent elements differ").
-  Still open: `ValidDate`'s slicing type errors (translation).
+  over mutants whose contract a test input violates (55/57 at 80 problems × 2; was 58/58), and originals
+  refuted (0/80, was 5/80). The two misses (`FindTriangularSumOfAnArray`, `MaskingPersonalInformation`)
+  ran out the 30s budget; neither contract was in the gap set. `ValidDate`'s slicing type errors were
+  SSA on a type-mutating tuple unpack (`TypeInfer/Solve/SSA.lean`).
 - **Crossover** (`PyArb.crossover`, used by the coverage search) solved a conjunction no single branch
   steers toward (`FileNameCheck`: three digits AND a valid name → `'b207.exe'`); structures other than
   strings, lists and tuples still use the default (keep the first value).
-- **Fix the PastaBench contracts refute broke** (`PastaBench/pbt_bench/contract_gaps.py`, report in
-  `PastaBench/pbt_bench/results/contract_gaps.json`): 33 of 464 solutions. Most lack a `Requires` the
-  problem states (distinct / positive elements, a rotated sorted input, a digit string, untyped parameters
-  that admit `None`); some are wrong outright (`MirrorReflection`: "result 2 whenever p != 1";
-  `CountTestedDevices`; `MaxSumOfAPairWithEqualSumOfDigits`: "always -1").
+- **PastaBench solutions with no contracts** (5 of 464, so refute cannot test them): `IntToMiniRoman`,
+  `ArmstrongNumber`, `MinimumSumOfFourDigitNumberAfterSplittingDigits`,
+  `NumberOfSmoothDescentPeriodsOfAStock`, `TakingMaximumEnergyFromTheMysticDungeon`.
 - **Held-out evaluation**: `PastaBench/pbt_bench/heldout.py` (CrossHair's own examples). Misses:
   `getattr` with a computed name, contracts on methods (`__eq__` with `self` symbolic) and `abc.ABC`
   bases, aliasing inputs (the same list twice; value semantics cannot express it).
@@ -60,7 +55,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Relational inputs.** Binders are drawn independently, except that a binder replays the previous
   one's random state a fifth of the time (equal values of one type), dates/timedeltas derive from
   constructor literals, and dict keys from pool strings. Still open: a list and a valid index into it,
-  a value derived from another by an operation (`b == a + 1`), relations across different types.
+  a value derived from another by an operation (`b == a + 1`), relations across different types,
+  `x in ys` when both are binders (membership constants in a guard are drawn already).
 - **Plausible coverage.** Plausible is the primary engine; obligations it cannot take (no runnable
   `Decidable`, no `PyArb` for a binder type) fall back to the enumeration/random search. Give every
   input type a `PyArb` (user classes get generated instances already; check `PyAny`, nested dicts,
@@ -72,31 +68,29 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Stdin mode input generation** is still Python-side (`src/refute/stdin.py`); move it to Lean.
 - **`taste?` pre-check cost**: PALC went ~89 s → ~120 s with the grind pre-check (now ~117 s, with
   Plausible off in the pre-check); tune its budget.
-- **Python errors the runtime turns into defaults.** A runtime function that returns a value where
-  Python raises hides the error from refute's runnable twin (`xs[::0]` returned `[]` until it became a
-  `pyPanic "ValueError: …"`, which is what let `FaultyKeyboard`'s mutant pass). Audit `PyAPI/` for the
-  rest (`yields`/`returns default` docstrings).
-- **Guard-directed generation** beyond lengths: string/list lengths are drawn from pool integers
-  (`len(v) == 3`), but other guard shapes (`sorted`, ranges `a < x < b`, non-empty, membership) are
-  still left to chance; read them off the guard and generate inside them.
 - **`assert` in the runnable twin**: dropped, so `pastalean run` ignores a failing assert that CPython
   raises on. A pure runtime check is erased as dead code (`let _ := check x`), so it must travel as a
   value (`PyExcept`); refute does this only for the helpers its preconditions call (`_asserts_raise`).
 
 ## Libraries
 
+- **numpy/scipy `lstsq` / `pinv`**: LU-based `det`/`inv`/`solve` (any square size) and rectangular
+  `lu` now ship; the next factorization consumers for DLT/homography are least squares and the
+  pseudoinverse (`A⁺` from SVD / normal equations).
 - **`zoneinfo`**: `ZoneInfo("America/New_York")` via `Std.Time`'s tz database. Needs `datetime`'s
   time zone to become "offset at an instant" (a `tzinfo` with rules), `utcoffset(dt)`/`tzname(dt)`
   taking the datetime, `fold` for ambiguous local times, and an opaque rules value in the provable twin.
-- **`datetime`**: `strptime`; float arguments to `timedelta` (`timedelta(hours=1.5)`); `isocalendar()`,
-  `fromisocalendar`, `fromtimestamp`, `utcfromtimestamp`; `%U %W %G %V %c %x %X %z %Z` in `strftime`.
-- **`json`**: `load`/`dump` (file objects), `object_hook`/`object_pairs_hook`/`default`/`cls`,
-  `NaN`/`Infinity` (floats are exact rationals; reals with infinities are not modelled), a user `dict`
-  passed to `dumps` comes out in `Std.HashMap` order rather than insertion order.
-- **`re`**: possessive quantifiers and atomic groups, Unicode classes beyond ASCII, callable `repl` in
-  `sub`, `finditer`, `subn`, `Pattern.groups`/`groupindex`, `Match.groupdict`, `re.error` details.
+  Naive `fromtimestamp`/`date.fromtimestamp` still use the current local offset, not the historical
+  zone at that instant.
+- **`json`**: `cls`; `NaN`/`Infinity` (floats are exact rationals; reals with infinities are not
+  modelled). Typed `dict[K, V]` (`Std.HashMap`) still dumps out of insertion order; dict literals and
+  `PyAny.dict` keep it.
+- **`re`**: Unicode classes beyond ASCII; `re.error` details; a named function as `sub`/`subn` `repl`
+  (lambdas are stamped `Match → String`; a `def` used as `repl` does not get `Match` ascribed).
 - Class-library declarations (`Libraries/datetime/Mapping.lean`) are JSON written by hand-maintained
   tooling; a checker that they agree with the Lean signatures would catch drift.
+- **`defaultdict`/`Counter.pop(missing)`** without a default returns the factory value instead of
+  raising `KeyError` (CPython raises; the PyAPI `HashMap` pop now does too).
 
 ## Translator
 
@@ -116,10 +110,6 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Track M `ExceptT` vs `PyProofM` callees** (`nearest_neighbour.py`): a contracted `try`/`for` with
   `Invariant` is `ExceptT PyException Id` while a raising helper is `PyProofM`, so `mapM` fails to
   compile. PALC still fails this file.
-
-- **Callee parameter types do not flow back to callers** in TypeInfer: `def g(d): return f(d)` leaves
-  `d` untyped even when `f`'s `d` is inferred `dict[str, int]` (refute works around it for its checkers
-  with `refine_params`). Interproc only flows argument types into callee parameters.
 
 - **Insertion-ordered dicts**: typed `dict[K, V]` is `Std.HashMap`, so iteration order differs from
   CPython; boxed (`PyAny`) dicts already keep insertion order.

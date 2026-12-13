@@ -60,8 +60,9 @@ def pySetAdd (s : PySet α) (x : α) : PySet α := s.insert x
 def pySetDiscard (s : PySet α) (x : α) : PySet α :=
   ⟨s.order.filter (fun y => y != x), s.mem.erase x⟩
 
-/-- Python `s.remove(x)`: like `discard` here (we do not raise `KeyError` on absence). -/
-def pySetRemove (s : PySet α) (x : α) : PySet α := pySetDiscard s x
+/-- Python `s.remove(x)`: `KeyError` when `x` is absent. -/
+def pySetRemove (s : PySet α) (x : α) : PySet α :=
+  if s.contains x then pySetDiscard s x else PastaLean.pyPanic "KeyError"
 
 /-! ### Binary set operations (`|`, `&`, `-`, `^`), keeping insertion order of the result. -/
 
@@ -125,9 +126,13 @@ instance {m : Type → Type} [Monad m] : ForIn m (PySet α) α where
 /-! The binary set operators reuse the surface names of the integer bitwise operators and `-`. -/
 /-- `set.pop()` removes an arbitrary element: reuse the list logic on `toList`, rebuild the set. -/
 instance : PyPopRestSeq (PySet α) where
-  popRestAt s idx := pySetFromList (PyPopRestSeq.popRestAt s.toList idx)
+  popRestAt s idx :=
+    if s.toList.isEmpty then PastaLean.pyPanic "KeyError: pop from an empty set"
+    else pySetFromList (PyPopRestSeq.popRestAt s.toList idx)
 instance [Inhabited α] : PyPopValSeq (PySet α) α where
-  popValAt s idx := PyPopValSeq.popValAt s.toList idx
+  popValAt s idx :=
+    if s.toList.isEmpty then PastaLean.pyPanic "KeyError: pop from an empty set"
+    else PyPopValSeq.popValAt s.toList idx
 
 /-- `sorted(s)` on a set returns a sorted list (reuse the list sort on `toList`). -/
 instance [Ord α] : PySort (PySet α) α where pySort s := pySort s.toList

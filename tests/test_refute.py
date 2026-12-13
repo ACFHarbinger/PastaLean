@@ -36,6 +36,14 @@ CASES = {
     "version_compare.py": {"compare_versions": ("REFUTED", False)},
     "local_postcondition.py": {"isqrt": ("REFUTED", False)},
     "assert_precondition.py": {"headline": ("REFUTED", False)},
+    "mod_residue.py": {"residue": ("REFUTED", True)},
+    "le_branch.py": {"below": ("REFUTED", True)},
+    "range_guard.py": {"in_window": ("REFUTED", True)},
+    "member_guard.py": {"in_small": ("REFUTED", True)},
+    "expensive_cmp.py": {"sq_small": ("REFUTED", True)},
+    "sorted_guard.py": {"first_pair": ("REFUTED", False)},
+    "map_membership.py": {"has_key": ("REFUTED", False)},
+    "set_membership.py": {"has_member": ("REFUTED", False)},
 }
 
 # Run with `smt=True` (an SMT model, re-checked in Lean); skipped when no z3/cvc5 is installed.
@@ -44,7 +52,10 @@ SMT_CASES = {
 }
 
 # Lean tests per search where the default (1000) is too few to reach the bug.
-TESTS = {"regex_near_miss.py": 20000, "version_compare.py": 200000, "exponent_sign.py": 60000}
+TESTS = {"regex_near_miss.py": 20000, "version_compare.py": 200000, "exponent_sign.py": 60000,
+         "mod_residue.py": 20000, "le_branch.py": 20000, "sorted_guard.py": 20000,
+         "map_membership.py": 20000, "set_membership.py": 20000, "range_guard.py": 10000,
+         "member_guard.py": 5000}
 
 STDIN_CASES = {
     # file: (reference or None, negative ints?, expected verdict, expected note substring)

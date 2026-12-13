@@ -10,10 +10,11 @@ flags `IGNORECASE`, `MULTILINE`, `DOTALL`, `VERBOSE` (with `#` comments). Matchi
 leftmost, priority-ordered backtracking semantics. A malformed pattern raises `re.error`
 (`PatternError`, a `ValueError`) through `pyPanic`.
 
-`compile`, `fullmatch`/`match`/`search`, `findall`, `sub` (string replacement with `\1`/`\g<name>`),
-`split`, and `Match.group`/`groups`/`start`/`end`/`span`; lookarounds `(?=…)`/`(?!…)`/`(?<=…)`/`(?<!…)`,
-inline flags `(?imsx)`, `(?#…)` and `(?P=name)`. Possessive quantifiers, atomic groups and Unicode
-classes beyond ASCII are not modelled.
+`compile`, `fullmatch`/`match`/`search`, `findall`, `finditer`, `sub` (string or callable `repl`, with
+`\1`/`\g<name>`), `subn`, `split`, and `Match.group`/`groups`/`groupdict`/`start`/`end`/`span`;
+`Pattern.groups`/`groupindex`; lookarounds `(?=…)`/`(?!…)`/`(?<=…)`/`(?<!…)`, inline flags `(?imsx)`,
+`(?#…)` and `(?P=name)`; possessive quantifiers `*+`/`++`/`?+`/`{m,n}+` and atomic groups `(?>…)`.
+Unicode classes beyond ASCII are not modelled.
 
 Files: `Syntax` (flags, the pattern AST, `Pattern`/`Match`), `Parser`, `Matcher` (backtracking),
 `Api` (pattern and match methods, module-level functions).
@@ -45,6 +46,11 @@ inductive ClassItem where
   | word (neg : Bool)
   deriving Inhabited, Repr, BEq
 
+/-- How a quantifier repeats: greedy (backtracks), lazy (gives up first), possessive (never gives back). -/
+inductive RepKind where
+  | greedy | lazy | possessive
+  deriving Inhabited, Repr, BEq
+
 inductive Node where
   | char (c : Char)
   | any
@@ -52,7 +58,9 @@ inductive Node where
   | lineStart | lineEnd | strStart | strEnd
   | wordBoundary (neg : Bool)
   | group (idx : Option Nat) (alts : List (List Node))
-  | rep (n : Node) (min : Nat) (max : Option Nat) (greedy : Bool)
+  /-- `(?>…)`: match independently, then commit — the rest of the pattern cannot backtrack into it. -/
+  | atomic (alts : List (List Node))
+  | rep (n : Node) (min : Nat) (max : Option Nat) (kind : RepKind)
   | backref (idx : Nat)
   /-- `(?=…)` / `(?!…)` (`behind := false`), `(?<=…)` / `(?<!…)` (`behind := true`). -/
   | look (behind neg : Bool) (alts : List (List Node))

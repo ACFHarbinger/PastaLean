@@ -1,4 +1,7 @@
-"""`f(**d)` must not be encoded as a keyword argument named null.
+"""Call-site `**expr` is `kw_unpacks`, never a keyword named null.
+
+A `**kwargs` parameter absorbs those unpacks in Lean (`packVariadicCalls`).
+Leftover `**` (e.g. `print(**d)`) is refused at codegen, not silently dropped.
 
 Run: `python tests/test_call_keywords.py` (no Lean backend, no pytest).
 """
@@ -15,30 +18,45 @@ sys.path.insert(0, str(ROOT / "src"))
 from pastalean.transpile.driver import translate_to_json  # noqa: E402
 
 
-def test_starstar_degrades_under_best_effort():
-    ir = json.loads(translate_to_json("print(**{'sep': '|'})\nx = 1\n", best_effort=True))
-    dumped = json.dumps(ir)
-    assert "pyUnsupported" in dumped
+def _call_of(source: str) -> dict:
+    ir = json.loads(translate_to_json(source, best_effort=False))
+    stmt = ir["body"][-1]
+    return stmt["value"] if "value" in stmt else stmt
+
+
+def test_starstar_is_kw_unpacks_not_null():
+    call = _call_of("f(**d)\n")
+    assert call["node_type"] == "Call"
+    dumped = json.dumps(call)
     assert '"null"' not in dumped
-    kept = [s for s in ir["body"] if s.get("target", {}).get("id") == "x"]
-    assert len(kept) == 1 and kept[0]["value"]["value"] == 1
+    assert "null" not in call.get("keywords", {})
+    unpacks = call.get("kw_unpacks") or []
+    assert len(unpacks) == 1
+    assert unpacks[0]["node_type"] == "Name" and unpacks[0]["id"] == "d"
 
 
-def test_starstar_is_rejected_when_strict():
-    try:
-        translate_to_json("print(**{'sep': '|'})\n", best_effort=False)
-    except NotImplementedError as err:
-        assert "**" in str(err), err
-    else:
-        raise AssertionError("** unpacking translated under --strict")
+def test_starstar_does_not_collapse_empty_dict_ctor():
+    call = _call_of("dict(**d)\n")
+    assert call["node_type"] == "Call"
+    assert call["func"]["id"] == "dict"
+    assert call.get("kw_unpacks")
 
 
 def test_named_keywords_are_unchanged():
-    ir = json.loads(translate_to_json("f(x=1)\n", best_effort=False))
-    call = ir["body"][0]["value"]
+    call = _call_of("f(x=1)\n")
     assert call["node_type"] == "Call"
     assert set(call["keywords"]) == {"x"}
     assert call["keywords"]["x"]["value"] == 1
+    assert not call.get("kw_unpacks")
+
+
+def test_vararg_and_kwarg_are_bound_in_ir():
+    ir = json.loads(translate_to_json(
+        "def f(*nums, **opts):\n    return nums\n", best_effort=False))
+    fn = next(s for s in ir["body"] if s.get("node_type") == "FunctionDef")
+    args = fn["args"]
+    assert args["vararg"]["arg"] == "nums"
+    assert args["kwarg"]["arg"] == "opts"
 
 
 def main() -> int:

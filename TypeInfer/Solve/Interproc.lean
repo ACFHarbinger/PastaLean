@@ -159,6 +159,107 @@ def refineParams (params : ParamSigs) (name : String) (arity : Nat) (argTypes : 
     (cur[i]!).join (argTypes[i]?.getD .unknown)
   params.insert name next
 
+/-- A `.fn` whose arguments and return are still unknown: "this name was called", with no
+signature. Publishing it joins with a function-value `.fn` of a different arity (`*args`,
+`h(1, 2, 3)` vs `def h(a, b)`) to `.any`, which then boxes a callback as `PyAny`. -/
+def isOpaqueFn : PyType → Bool
+  | .fn as r => !(as.any PyType.isKnown) && !r.isKnown
+  | _ => false
+
+/-- Join `t` into `caller`'s parameter `pname`. `unknown` is a no-op (join's identity). An opaque
+`.fn` is skipped too: it is not a signature, and joining it would poison a higher-order param. -/
+def joinCallerParam (params : ParamSigs) (caller : String) (callerPnames : Array String)
+    (pname : String) (t : PyType) : ParamSigs :=
+  if t == .unknown || isOpaqueFn t || pname == "self" then params else
+  match callerPnames.findIdx? (· == pname) with
+  | none => params
+  | some i =>
+      let cur := (params.get? caller).getD (Array.replicate callerPnames.size .unknown)
+      let cur := if cur.size < callerPnames.size
+        then cur ++ Array.replicate (callerPnames.size - cur.size) .unknown else cur
+      params.insert caller (cur.set! i (cur[i]!.join t))
+
+/-- Write `fn`'s inferred parameter types from `env` into `params[key]`. Usage-inferred types then
+become visible to reverse passthrough flow and to the next fixpoint iteration's callers. -/
+def publishFnParams (params : ParamSigs) (key : String) (fn : Json) (env : Env) : ParamSigs :=
+  let names := paramNames fn
+  (Array.range names.size).foldl (fun p i =>
+    joinCallerParam p key names names[i]! ((env.get? names[i]!).getD .unknown)) params
+
+/-- Bare-`Name` arguments of one `Call`, as `(calleeKey, paramIndex, argName)`. `offset` is 1 when
+slot 0 is `self` (instance method / `__init__`) so positional args line up with the full parameter
+array; keywords already index into the full `pnames` row. -/
+def namedArgsAt (pnames : Std.HashMap String (Array String)) (key : String) (offset : Nat)
+    (call : Json) : Array (String × Nat × String) :=
+  let ps := (pnames.get? key).getD #[]
+  let args := (call.getObjValAs? (Array Json) "args").toOption.getD #[]
+  let pos := (Array.range args.size).filterMap fun i =>
+    (nameId? args[i]!).map (fun n => (key, offset + i, n))
+  let kws : Array (String × Nat × String) := match getField call "keywords" with
+    | some (.obj kfs) =>
+        (kfs.toList.filterMap fun (k, v) =>
+          match nameId? v, ps.findIdx? (· == k) with
+          | some n, some i => some (key, i, n)
+          | _, _ => none).toArray
+    | _ => #[]
+  pos ++ kws
+
+/-- Callee key and named arguments of a `Call` node (free function, constructor, qualified method,
+or instance method whose receiver types to `.cls C`). -/
+def namedArgsOfCall (sigs : Sigs) (env : Env) (classNames : Std.HashSet String)
+    (methodSelf : Std.HashMap String Bool) (pnames : Std.HashMap String (Array String))
+    (json : Json) : Array (String × Nat × String) :=
+  match nodeTypeOf json, getField json "func" with
+  | some "Call", some func =>
+      if nodeTypeOf func == some "Name" then
+        match (nameId? func).filter classNames.contains with
+        | some cname => namedArgsAt pnames s!"{cname}.__init__" 1 json
+        | none => match nameId? func with
+            | some name => namedArgsAt pnames name 0 json
+            | none => #[]
+      else if nodeTypeOf func != some "Attribute" then #[] else
+      match (func.getObjValAs? String "attr").toOption, getField func "value" with
+      | some attr, some recv =>
+          match nameId? recv with
+          | some rname =>
+              if classNames.contains rname then
+                let key := s!"{rname}.{attr}"
+                let selfed := (methodSelf.get? key).getD false
+                namedArgsAt pnames key (if selfed then 1 else 0) json
+              else instanceNamed attr recv
+          | none => instanceNamed attr recv
+      | _, _ => #[]
+  | _, _ => #[]
+where
+  instanceNamed (attr : String) (recv : Json) : Array (String × Nat × String) :=
+    match (typeOfExpr sigs env recv).classNameOf? with
+    | some c => namedArgsAt pnames s!"{c}.{attr}" 1 json
+    | none => #[]
+
+/-- `(callee, paramIndex, argName)` for every `callee(argName)` in `json`. Nested defs' own
+parameters are shadowed so a `def h(d): return f(d)` inside `g` does not type `g`'s `d`; a capture
+`def h(): return f(d)` still does. -/
+partial def collectNamedArgs (sigs : Sigs) (env : Env) (classNames : Std.HashSet String)
+    (methodSelf : Std.HashMap String Bool) (pnames : Std.HashMap String (Array String))
+    (shadowed : List String) (json : Json) : Array (String × Nat × String) :=
+  if nodeTypeOf json == some "FunctionDef" then
+    let shadowed := shadowed ++ (paramNames json).toList
+    match json with
+    | .arr xs => xs.foldl (fun acc x =>
+        acc ++ collectNamedArgs sigs env classNames methodSelf pnames shadowed x) #[]
+    | .obj fs => fs.toList.foldl (fun acc (_, v) =>
+        acc ++ collectNamedArgs sigs env classNames methodSelf pnames shadowed v) #[]
+    | _ => #[]
+  else
+    let here := (namedArgsOfCall sigs env classNames methodSelf pnames json).filter
+      (fun (_, _, n) => !shadowed.contains n)
+    here ++ (match json with
+      | .arr xs => xs.foldl (fun acc x =>
+          acc ++ collectNamedArgs sigs env classNames methodSelf pnames shadowed x) #[]
+      | .obj fs => fs.toList.foldl (fun acc (_, v) =>
+          acc ++ collectNamedArgs sigs env classNames methodSelf pnames shadowed v) #[]
+      | _ => #[])
+
 /-- Field types of every class in the module, keyed `"Class.field"` so `typeOfExpr` can type a field
 access. Mirrors the struct codegen: an explicit annotation wins; otherwise an `__init__` param
 defaulting to `None` types the field `Option Class` (the recursive `TreeNode.left`/`ListNode.next`
@@ -272,8 +373,9 @@ private def membersByOwner {α : Type} (owners : Std.HashSet String)
     | none => m) {}
 
 /-- Co-evolve every function's return type AND its parameter types to a fixpoint: a callee's return
-flows to its callers, and a caller's argument types flow to the callee's parameters. Both only climb
-the lattice, so this settles. -/
+flows to its callers, a caller's argument types flow to the callee's parameters, and a callee's
+parameter types flow back to callers that pass a parameter through by name (`g(d): return f(d)`).
+Everything only climbs the lattice, so this settles. -/
 -- `seedSigs`/`seedParams` carry the REPO-GLOBAL signature table (every other module's function
 -- returns, class types and parameter types, keyed by qualified/mangled name). Seeding the tables with
 -- them is what lets a per-module fixpoint resolve a cross-module call `x = other.f()` or constructor
@@ -376,6 +478,9 @@ partial def collectSigs (module : Json) (seedSigs : Sigs := {}) (seedParams : Pa
                    | .fn as _ => e.insert nm (.fn as ((sigs.get? nm).getD .unknown))
                    | t => e.insert nm t)
       | _ => e) {}
+    -- `(callerKey, callerParamNames, namedArgs)` collected once per body so the reverse-flow
+    -- inner loop only joins (no re-infer). A chain of wrappers closes in this inner loop.
+    let mut callerPass : Array (String × Array String × Array (String × Nat × String)) := #[]
     for fn in fns do
       if let .ok name := fn.getObjValAs? String "name" then
         let hints := hintsFor params fn
@@ -384,8 +489,12 @@ partial def collectSigs (module : Json) (seedSigs : Sigs := {}) (seedParams : Pa
         -- pure duplication — the single dominant cost of a fixpoint iteration).
         let env := inferFunction sigs fnEnv hints fn
         nextSigs := nextSigs.insert name (returnTypeFromEnv sigs env fn)
+        nextParams := publishFnParams nextParams name fn env
         nextParams := refineFrom nextParams (collectCalls sigs env pnames fn)
         nextParams := refineFrom nextParams (collectMethodCalls sigs env classNames methodSelf pnames fn)
+        let body := Json.arr ((fn.getObjValAs? (Array Json) "body").toOption.getD #[])
+        callerPass := callerPass.push
+          (name, paramNames fn, collectNamedArgs sigs env classNames methodSelf pnames [] body)
     -- Class methods: refine callees from each method body, with `self` typed to its class.
     for (cls, mn, m) in methodEntries do
       let key := s!"{cls}.{mn}"
@@ -403,8 +512,12 @@ partial def collectSigs (module : Json) (seedSigs : Sigs := {}) (seedParams : Pa
       -- data field. `obj.method()` still reads the return type via `key`.
       let methParams := ((params.get? key).getD #[]).toList.drop (if isInstanceMethod m then 1 else 0)
       nextSigs := nextSigs.insert s!"{key}#fn" (.fn methParams ret)
+      nextParams := publishFnParams nextParams key m env
       nextParams := refineFrom nextParams (collectCalls sigs env pnames m)
       nextParams := refineFrom nextParams (collectMethodCalls sigs env classNames methodSelf pnames m)
+      let body := Json.arr ((m.getObjValAs? (Array Json) "body").toOption.getD #[])
+      callerPass := callerPass.push
+        (key, paramNames m, collectNamedArgs sigs env classNames methodSelf pnames [] body)
     -- Module top-level call sites (outside any def), typed under `fnEnv` PLUS the module-level
     -- variable types (`a = A()` ⇒ `a : A`), so a constructor arg that is a class instance refines the
     -- callee's param: `b = B(a)` teaches `B.__init__`'s `a : A`, hence `self.a : A`, hence
@@ -413,6 +526,17 @@ partial def collectSigs (module : Json) (seedSigs : Sigs := {}) (seedParams : Pa
     for stmt in topLevelStmts module do
       nextParams := refineFrom nextParams (collectCalls sigs moduleEnv pnames stmt)
       nextParams := refineFrom nextParams (collectMethodCalls sigs moduleEnv classNames methodSelf pnames stmt)
+    -- Reverse: a callee's parameter type flows back to a caller that passes its own parameter
+    -- through by name (`g(d): return f(d)`). Join-only, so a wrapper chain closes in this inner
+    -- loop; the cap is the number of callers (one hop per pass) plus one for the stable check.
+    for _ in [0:callerPass.size + 1] do
+      let prev := nextParams
+      for (caller, cnames, named) in callerPass do
+        for (callee, idx, argName) in named do
+          if nextParams.contains callee then
+            if let some t := (nextParams.get? callee).bind (·[idx]?) then
+              nextParams := joinCallerParam nextParams caller cnames argName t
+      if nextParams.fold (fun ok k v => ok && (prev.get? k |>.getD #[]) == v) true then break
     -- Decorator unification: `@d def g` is `g = d(g_raw)`, so g's type and d's wrapped-parameter
     -- type are the same. Flow each into the other: g's `.fn` type refines d's parameter 0 (so a
     -- decorator's `f` is learned from the function it wraps), and d's parameter 0 — if a function

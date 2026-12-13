@@ -97,7 +97,8 @@ def PyExcept.captureIOErrors {α : Type} (body : PyExcept α) : PyExcept α :=
     (try body.run
      catch e : IO.Error => pure (Except.error (PyException.Raise "Exception" (toString e))))
 
-/-- Python-style `range` supporting positive and negative steps. -/
+/-- Python-style `range` supporting positive and negative steps. A `step` of `0` is a Python
+`ValueError`. -/
 def pyRange (stop : Int) (start : Int := 0) (step : Int := 1) : List Int := do
   if step > 0 then
     -- Element count is ⌈(stop-start)/step⌉ (0 when stop ≤ start). `(d + step - 1)/step` is that ceil.
@@ -105,7 +106,7 @@ def pyRange (stop : Int) (start : Int := 0) (step : Int := 1) : List Int := do
   else if step < 0 then
     List.map (fun i => start - i) (List.range' 0 ((start - stop + (-step) - 1) / (-step)).toNat (-step).toNat)
   else
-    []
+    pyPanic "ValueError: range() arg 3 must not be zero"
 
 /-- Pad `s` to `width` with `fill`, honouring alignment (`<` left, `>` right, `^` centre). -/
 def pyFmtPad (s : String) (width : Nat) (fill : Char) (align : Char) : String :=
@@ -229,7 +230,7 @@ def pyStringGetItem (s : String) (idx : Int) : Option Char :=
 /-- Python-style string indexing, returning a one-character string. Python has no separate
 character type — `s[i]` is a length-1 `str` — so string element access yields `String`, keeping
 it interoperable with string literals (`s[i] == 'x'`), `ord`, and string methods. An
-out-of-range index yields the empty string. -/
+out-of-range index is an `IndexError`. -/
 def pyStringGetItemStr (s : String) (idx : Int) : String :=
   match pyStringGetItem s idx with
   | some c => c.toString

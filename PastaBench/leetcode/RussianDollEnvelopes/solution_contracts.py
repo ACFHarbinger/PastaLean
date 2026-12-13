@@ -17,6 +17,8 @@ from contracts import *
 
 def maxEnvelopes(envelopes: List[List[int]]) -> int:
     Requires(len(envelopes) > 0)
+    Requires(all(len(e) == 2 for e in envelopes))
+    Requires(all(e[0] >= 1 and e[1] >= 1 for e in envelopes))
     Ensures(Result() >= 1)
     Ensures(Result() <= len(envelopes))
 

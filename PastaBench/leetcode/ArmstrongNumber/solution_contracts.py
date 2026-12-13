@@ -16,12 +16,10 @@ from math import *
 from contracts import *
 
 def isArmstrong(n: int) -> bool:
-    Requires(n >= 0)
-    # The property of being an Armstrong number is defined with respect to the
-    # number of digits in its decimal representation. A formal proof would
-    # require axioms relating arithmetic to decimal representations, which
-    # is beyond the scope of simple arithmetic invariants.
-    # We can, however, prove basic properties like non-negativity and termination.
+    # n is Armstrong iff the k-th powers of its decimal digits sum to n, k = number of digits.
+    Requires(1 <= n)
+    Requires(n <= 10 ** 8)
+    Ensures(Result() == (sum(int(d) ** len(str(n)) for d in str(n)) == n))
     k = len(str(n))
     s, x = (0, n)
     while x:

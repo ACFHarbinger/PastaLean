@@ -16,8 +16,9 @@ from operator import *
 from math import *
 
 def minStoneSum(piles: List[int], k: int) -> int:
-    Requires(k >= 0)
-    Requires(all(x >= 0 for x in piles))
+    Requires(len(piles) >= 1)
+    Requires(k >= 1)
+    Requires(all(x >= 1 for x in piles))
     Ensures(0 <= Result())
     Ensures(Result() <= sum(piles))
     pq = [-x for x in piles]

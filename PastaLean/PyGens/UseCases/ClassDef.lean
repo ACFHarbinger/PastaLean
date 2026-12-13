@@ -425,9 +425,23 @@ def isInstanceDunder (m : Json) : Bool :=
   (binaryDunderClass? d).isSome
     || ["__eq__", "__lt__", "__le__", "__neg__", "__abs__", "__hash__", "__bool__"].contains d
 
+/-- A dunder's result type: honour the declared/inferred annotation, including `float`.
+`functionReturnTypeSyntax?` leaves a `float` return unascribed in exact mode so a function *body*
+can be `ℚ` or `ℝ`; a typeclass instance must name a concrete result (`PyHAdd C C Float`, not
+`PyHAdd C C C`). -/
+def dunderResultType (m : Json) (fallback : TSyntax `term) : PygenM (TSyntax `term) := do
+  match returnAnnotation? m with
+  | some ann =>
+      match ← functionArgTypeSyntax? ann with
+      | some t => pure t
+      | none => match ← functionReturnTypeSyntax? m with | some t => pure t | none => pure fallback
+  | none =>
+      match ← functionReturnTypeSyntax? m with | some t => pure t | none => pure fallback
+
 /-- Typeclass instances for a dunder method, which is also emitted as the plain method `C.<name>` they
 call. A binary operator's operand and result types come from its annotations (default: the class), so
-`date.__add__(self, other: timedelta) -> date` is `PyHAdd date timedelta date`; a dunder that raises
+`date.__add__(self, other: timedelta) -> date` is `PyHAdd date timedelta date` and
+`C.__add__(self, other) -> float` is `PyHAdd C C Float` (or `ℚ` in exact mode). A dunder that raises
 returns its effect monad (`PyHAdd date timedelta (PyExcept date)`), and the expression is awaited (its
 `BinOp` is stamped by TypeInfer). `__lt__` also gives `Ord` (sorting, `min`), deciding ties by `__lt__`
 both ways, as Python's sort does. -/
@@ -439,7 +453,7 @@ def classDunderInstances (className : String) (m : Json) : PygenM (Array (TSynta
   let argInfos ← functionArgInfos m
   let bodyElems ← functionBodyElems m
   let monad? ← effectMonad? (stripResultMarkers bodyElems)
-  let ret ← match ← functionReturnTypeSyntax? m with | some t => pure t | none => pure classTy
+  let ret ← dunderResultType m classTy
   let resTy ← match monad? with | some mo => `($mo $ret) | none => pure ret
   let otherTy := ((argInfos[1]?).bind (·.2)).getD classTy
   let a := mkIdent `a

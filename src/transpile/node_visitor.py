@@ -563,11 +563,9 @@ class ASTToJsonLeanVisitorBase:
         return {"node_type": "Nonlocal", "names": list(node.names)}
 
     def visit_Global(self, node):
-        """Translates `global a, b`. The declaration is a codegen no-op (lowered like `Pass`): a
-        read-only global already resolves to the module-level Lean def, so `global` adds nothing. Any
-        `global` that MUTATES the name (rebind, `g[i] = v`, or `g.append(x)`) is refused in
-        `visit_FunctionDef` — a write back to a module global is not threaded through call sites — so
-        only read-only `global` reaches here."""
+        """Translates `global a, b`. A read-only `global` is a codegen no-op (the name already
+        resolves to the module-level Lean def). A `global` that MUTATES the name is threaded
+        through the module call graph by the Lean desugar pass (`threadModuleGlobals`)."""
         return {"node_type": "Global", "names": list(node.names)}
 
     def visit_Expr(self, node):
@@ -618,13 +616,17 @@ class ASTToJsonLeanVisitorBase:
         }
     def visit_Call(self, node):
         """Translates ast.Call (e.g., function calls) to a JSON IR node."""
-        # `**expr` has `keyword.arg is None`. A dict key of None becomes the JSON key "null",
-        # so the spread was lowered as a keyword argument named null.
-        if any(kw.arg is None for kw in node.keywords):
-            raise NotImplementedError("keyword argument unpacking (**expr) is not supported")
+        # `**expr` has `keyword.arg is None`. Carry those as `kw_unpacks` so a `**kwargs`
+        # parameter can absorb them; a dict key of None would otherwise become JSON "null".
         func_json = self.visit(node.func)
         args_json = [self.visit(arg) for arg in node.args]
-        keywords_json = {kw.arg: self.visit(kw.value) for kw in node.keywords}
+        keywords_json = {}
+        kw_unpacks = []
+        for kw in node.keywords:
+            if kw.arg is None:
+                kw_unpacks.append(self.visit(kw.value))
+            else:
+                keywords_json[kw.arg] = self.visit(kw.value)
         # LeetCode idiom: a solution method extracted as a bare top-level function still calls itself
         # (or a sibling) through `Solution().method(...)`, but there is no `Solution` class here. Unwrap
         # `Solution().method(args)` to a direct `method(args)` call.
@@ -636,7 +638,7 @@ class ASTToJsonLeanVisitorBase:
             and not recv.get("args")
         ):
             func_json = {"node_type": "Name", "id": func_json["attr"]}
-        if func_json.get("node_type") == "Name" and func_json.get("id") == "range":
+        if func_json.get("node_type") == "Name" and func_json.get("id") == "range" and not kw_unpacks:
             return {
                 "node_type": "Range",
                 "func": func_json,
@@ -652,6 +654,7 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") not in self.shadowed_builtins
             and len(args_json) >= 2
             and not keywords_json
+            and not kw_unpacks
         ):
             args_json = [{"node_type": "List", "elts": args_json}]
         # `set()` with no arguments is the empty set; lower it to an empty set literal so the
@@ -661,6 +664,7 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") == "set"
             and not args_json
             and not keywords_json
+            and not kw_unpacks
         ):
             return {"node_type": "Set", "elts": []}
         # `list()` / `tuple()` with no arguments is the empty list; `list(x)`/`tuple(x)` stay
@@ -670,6 +674,7 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") in {"list", "tuple"}
             and not args_json
             and not keywords_json
+            and not kw_unpacks
         ):
             return {"node_type": "List", "elts": []}
         # `dict()` with no arguments is the empty dict.
@@ -678,14 +683,18 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") == "dict"
             and not args_json
             and not keywords_json
+            and not kw_unpacks
         ):
             return {"node_type": "Dict", "entries": []}
-        return {
+        out = {
             "node_type": "Call",
             "func": func_json,
             "args": args_json,
             "keywords": keywords_json
         }
+        if kw_unpacks:
+            out["kw_unpacks"] = kw_unpacks
+        return out
     
     def visit_Attribute(self, node):
         """Translates ast.Attribute (e.g., object.attribute) to a JSON IR node."""
@@ -880,68 +889,8 @@ class ASTToJsonLeanVisitorBase:
             "foreign": self._is_foreign_module(node.module),
         }
 
-    @staticmethod
-    def _store_base_names(target):
-        """The root `Name` a write-target touches: `x` for `x`, `x[i]`, `x.a`, `x[i][j]`, `x.a[i]`
-        (unpacking tuples/lists and `*rest`). This is the name whose module-global object the write
-        would have to update."""
-        ids = set()
-        if isinstance(target, ast.Name):
-            ids.add(target.id)
-        elif isinstance(target, (ast.Subscript, ast.Attribute)):
-            ids |= ASTToJsonLeanVisitorBase._store_base_names(target.value)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            for elt in target.elts:
-                ids |= ASTToJsonLeanVisitorBase._store_base_names(elt)
-        elif isinstance(target, ast.Starred):
-            ids |= ASTToJsonLeanVisitorBase._store_base_names(target.value)
-        return ids
-
-    @classmethod
-    def _global_mutated_names(cls, node):
-        """Global-declared names the function MUTATES: rebound (`g = ..`, `g += ..`, `g: T = ..`),
-        written through (`g[i] = ..`, `g.a = ..`, `del g[i]`), or mutated by a bare method-call
-        statement (`g.append(x)` — a discarded-result call is a mutation, whereas `y = g.get(k)` /
-        `return g.count(1)` in a value position is a read). Every such write must update the module
-        global, which we do NOT thread through call sites — so it is a loud refusal (a rebind would
-        otherwise be a spurious local, an in-place write an opaque `cannot be mutated` Lean error).
-        Read-only `global` is fine. Nested functions/lambdas/classes are their own scope."""
-        global_names, mutated = set(), set()
-
-        def walk(n):
-            for child in ast.iter_child_nodes(n):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-                    continue  # own scope — its globals/mutations are not this function's
-                if isinstance(child, ast.Global):
-                    global_names.update(child.names)
-                elif isinstance(child, ast.Assign):
-                    for t in child.targets:
-                        mutated.update(cls._store_base_names(t))
-                elif isinstance(child, (ast.AugAssign, ast.AnnAssign)):
-                    mutated.update(cls._store_base_names(child.target))
-                elif isinstance(child, ast.Delete):
-                    for t in child.targets:
-                        mutated.update(cls._store_base_names(t))
-                elif (isinstance(child, ast.Expr) and isinstance(child.value, ast.Call)
-                      and isinstance(child.value.func, ast.Attribute)
-                      and isinstance(child.value.func.value, ast.Name)):
-                    # A bare `g.method(...)` statement — result discarded, so treat as a mutation of g.
-                    mutated.add(child.value.func.value.id)
-                walk(child)
-
-        walk(node)
-        return global_names & mutated
-
     def visit_FunctionDef(self, node):
         """Translates ast.FunctionDef to a JSON IR node."""
-        mutated_globals = self._global_mutated_names(node)
-        if mutated_globals:
-            raise NotImplementedError(
-                "`global` that mutates "
-                + ", ".join(sorted(mutated_globals))
-                + " is unsupported: a write back to a module global (rebind, `g[i] = v`, or "
-                "`g.append(...)`) is not threaded through call sites. Read-only `global` is fine."
-            )
         body_json = self.visit_body_statements(
             node.body,
             body_start_line=getattr(node, "lineno", 1) + 1,

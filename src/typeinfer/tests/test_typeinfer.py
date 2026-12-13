@@ -257,6 +257,71 @@ def test_engine_smoke() -> int:
     return 0
 
 
+def test_engine_passthrough() -> None:
+    """Callee parameter types flow back to a caller that only forwards its own parameter.
+    Skipped if the binary is not built."""
+    from ...backend.typeinfer import TypeInferUnavailable
+    from ..engine import infer_source
+    src = (
+        "def f(d):\n"
+        "    d[\"a\"] = 1\n"
+        "    return d\n"
+        "\n"
+        "def g(d):\n"
+        "    return f(d)\n"
+        "\n"
+        "def h(d):\n"
+        "    return g(d)\n"
+        "\n"
+        "def inc(n):\n"
+        "    return n + 1\n"
+        "\n"
+        "def twice_inc(n):\n"
+        "    return inc(inc(n))\n"
+        "\n"
+        "def wrap(x, flag=True):\n"
+        "    return inc(x)\n"
+        "\n"
+        "def kw(d):\n"
+        "    return wrap(x=d)\n"
+    )
+    try:
+        res = infer_source(src, "passthrough.py")
+    except TypeInferUnavailable as err:
+        print(f"  (skipped engine passthrough test: {err})")
+        return
+    by = {f.qualname: f for f in res.functions}
+    eq("pass.f_d", (by.get("f").params.get("d") if "f" in by else None), "dict[str, int]")
+    eq("pass.g_d", (by.get("g").params.get("d") if "g" in by else None), "dict[str, int]")
+    eq("pass.h_d", (by.get("h").params.get("d") if "h" in by else None), "dict[str, int]")
+    eq("pass.twice_inc_n", (by.get("twice_inc").params.get("n") if "twice_inc" in by else None), "int")
+    eq("pass.kw_d", (by.get("kw").params.get("d") if "kw" in by else None), "int")
+
+    # TypeEvalPy args/multiple: a *args callee passed as a callback must stay callable,
+    # not collapse to Any from joining a 3-arg usage `.fn` with a 2-param function value.
+    ho = (
+        "def my_sum(a, b, *integers):\n"
+        "    result = a + b\n"
+        "    for x in integers:\n"
+        "        result += x\n"
+        "    return result\n"
+        "\n"
+        "def func(a):\n"
+        "    return a(1, 2, 3)\n"
+        "\n"
+        "b = func(my_sum)\n"
+    )
+    try:
+        ho_res = infer_source(ho, "args_multiple.py")
+    except TypeInferUnavailable:
+        return
+    ho_by = {f.qualname: f for f in ho_res.functions}
+    func_a = ho_by["func"].params.get("a") if "func" in ho_by else None
+    check("pass.callback_not_any", func_a != "Any", f"func.a became {func_a}")
+    check("pass.callback_callable", func_a in (None, "Callable") or (func_a or "").startswith("Callable"),
+          f"func.a is {func_a}")
+
+
 def test_check() -> None:
     """`--check`'s engine side: the Lean checker flags an annotation the body contradicts, stays
     quiet on a consistent one, and renders Lean-first. Skipped if the binary is not built."""
@@ -338,6 +403,7 @@ def main() -> int:
     test_annotate()
     test_config()
     test_engine_smoke()
+    test_engine_passthrough()
     test_check()
     test_server()
 

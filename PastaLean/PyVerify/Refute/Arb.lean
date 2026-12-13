@@ -88,10 +88,93 @@ opaque cmps : Unit → Array String × Array Int
 values related to them (a `timedelta` between two mined dates). -/
 initialize ctorPool : IO.Ref (Array (Lean.Name × Array Int)) ← IO.mkRef #[]
 
+/-- Constraints read off an obligation's guards, so generators draw inside them (`sorted(xs) == xs`,
+`a < x < b`, nonempty, membership) rather than waiting on chance. -/
+structure GuardHints where
+  /-- Inclusive integer intervals (`n ≥ 1000`, `1000 < x < 1100`). -/
+  ranges : Array (Option Int × Option Int) := #[]
+  /-- `x % k == r` (Python remainder, `k ≠ 0`). -/
+  mods : Array (Int × Int) := #[]
+  nonempty : Bool := false
+  /-- Floor on generated list/string lengths (`len(xs) ≥ 2` → `2`). -/
+  minLen : Nat := 0
+  sorted : Bool := false
+  memInts : Array Int := #[]
+  memStrs : Array String := #[]
+  deriving Inhabited, Repr
+
+initialize guardHintsRef : IO.Ref GuardHints ← IO.mkRef {}
+
+@[never_extract, noinline]
+unsafe def hintsImpl (_ : Unit) : GuardHints := unsafeBaseIO guardHintsRef.get
+
+/-- The current guard hints (read at draw time, never cached). -/
+@[never_extract, implemented_by hintsImpl]
+opaque guardHints : Unit → GuardHints
+
+/-- Non-negative remainder `a % k` for `k > 0`. -/
+def hintMod (a k : Int) : Int :=
+  if k ≤ 0 then a else
+    let r := a % k
+    if r < 0 then r + k else r
+
+/-- `lo ≤ hi`, swapping if needed. -/
+def ordered (lo hi : Int) : Int × Int := if lo ≤ hi then (lo, hi) else (hi, lo)
+
+/-- Draw an `Int` in `[lo, hi]`, swapping the bounds if needed. -/
+def chooseInt (lo hi : Int) : Gen Int := do
+  if h : lo ≤ hi then
+    return (← Gen.choose Int lo hi h).val
+  else
+    return (← Gen.choose Int hi lo (by omega)).val
+
+def genIntFromHints : Gen (Option Int) := do
+  let h := guardHints ()
+  if h.memInts.size > 0 then
+    if (← Gen.choose Nat 0 4 (by omega)).val == 0 then
+      let i ← Gen.choose Nat 0 (h.memInts.size - 1) (by omega)
+      return h.memInts[i.val]?
+  if h.mods.size > 0 then
+    if (← Gen.choose Nat 0 2 (by omega)).val == 0 then
+      let i ← Gen.choose Nat 0 (h.mods.size - 1) (by omega)
+      if let some (k₀, r) := h.mods[i.val]? then
+        let k : Int := k₀.natAbs
+        if k > 0 then
+          let s : Int := (← Gen.getSize)
+          let bound ←
+            if h.ranges.size == 0 then pure ((none : Option Int), (none : Option Int))
+            else do
+              let j ← Gen.choose Nat 0 (h.ranges.size - 1) (by omega)
+              pure (h.ranges.getD j.val (none, none))
+          let lo0 := bound.1.getD (r - k * (s + 4))
+          let hi0 := bound.2.getD (r + k * (s + 4))
+          let lo := min lo0 hi0
+          let hi := max hi0 (lo + k)
+          let n0 := lo + hintMod (r - lo) k
+          if n0 ≤ hi then
+            let span := ((hi - n0) / k).toNat
+            let t ← Gen.choose Nat 0 span (by omega)
+            return some (n0 + k * (t.val : Int))
+          return some (r + k * (← chooseInt (-s) s))
+  if h.ranges.size > 0 then
+    if (← Gen.choose Nat 0 2 (by omega)).val == 0 then
+      let i ← Gen.choose Nat 0 (h.ranges.size - 1) (by omega)
+      if let some (lo?, hi?) := h.ranges[i.val]? then
+        let s : Int := (← Gen.getSize)
+        let lo := lo?.getD (hi?.getD 0 - max s 8)
+        let hi := hi?.getD (lo + max s 512)
+        return some (← chooseInt lo hi)
+  return none
+
 /-- Exponent bound for dyadic floats `k / 2^e`; small, so values stay readable and exact. -/
 def floatExpMax : Nat := 4
 
-def genInt : Gen Int := do return capInt (← genIntRaw)
+def genInt : Gen Int := do
+  let h := guardHints ()
+  -- skip the extra `Gen` bind when there are no hints, so existing searches keep their seed
+  if h.memInts.size > 0 || h.mods.size > 0 || h.ranges.size > 0 then
+    if let some n ← genIntFromHints then return capInt n
+  return capInt (← genIntRaw)
 where genIntRaw : Gen Int := do
   let s ← Gen.getSize
   let ints := (pool ()).2
@@ -253,12 +336,23 @@ def genChar : Gen Char := do
     pure (strAlphabet.getD i.val 'a')
 
 instance : ToPyLit String := ⟨.str⟩
-/-- A length up to `s / 2`, a quarter of the time one of the program's integers (`len(v) == 3`). -/
+/-- A length up to `s / 2`, a quarter of the time one of the program's integers (`len(v) == 3`).
+Non-empty guards raise the floor to 1. -/
 def genLen (s : Nat) : Gen Nat := do
-  let lens := (pool ()).2.filter fun n => 0 ≤ n && n ≤ 64
+  let h := guardHints ()
+  let lo : Nat := max h.minLen (if h.nonempty then 1 else 0)
+  let lens := (pool ()).2.filter fun n => (lo : Int) ≤ n && n ≤ 64
   if lens.size > 0 && (← Gen.choose Nat 0 3 (by omega)).val == 0 then
     return (lens.getD (← Gen.choose Nat 0 (lens.size - 1) (by omega)).val 0).toNat
-  return (← Gen.choose Nat 0 (s / 2) (by omega)).val
+  let hi := max lo (s / 2)
+  return (← Gen.choose Nat lo hi (by omega)).val
+
+/-- Element order for `sorted(xs) == xs` guards (ints and strings by value, else by Python spelling). -/
+def litLe : PyLit → PyLit → Bool
+  | .int a, .int b => decide (a ≤ b)
+  | .str a, .str b => decide (a ≤ b)
+  | .bool a, .bool b => !a || b
+  | a, b => decide (a.toPyString ≤ b.toPyString)
 
 /-- One to three character edits (insert, replace, delete), with characters from the program's short
 literals and the generator's alphabet; or a mined string spliced in. -/
@@ -309,6 +403,10 @@ def spliceString (str : String) (p : CmpPair) : Gen String := do
 instance : PyArb String where
   arb := do
     let s ← Gen.getSize
+    let mem := (guardHints ()).memStrs
+    if mem.size > 0 then
+      if (← Gen.choose Nat 0 4 (by omega)).val == 0 then
+        return mem.getD (← Gen.choose Nat 0 (mem.size - 1) (by omega)).val ""
     let strs := (pool ()).1
     -- a numeral, sometimes with a `.` (`int(s)`, `float(s)`, `s.split(".")`)
     if (← Gen.choose Nat 0 9 (by omega)).val == 0 then
@@ -429,8 +527,14 @@ instance [ToPyLit α] : ToPyLit (List α) := ⟨fun xs => .list (xs.map ToPyLit.
 instance [PyArb α] : PyArb (List α) where
   arb := do
     let s ← Gen.getSize
-    let n ← Gen.choose Nat 0 (s / 3 + 1) (by omega)
-    (List.range n.val).mapM fun _ => Gen.resize (fun s => s * 2 / 3) PyArb.arb
+    let h := guardHints ()
+    let lo : Nat := max h.minLen (if h.nonempty then 1 else 0)
+    let n ← Gen.choose Nat lo (max lo (s / 3 + 1)) (by omega)
+    let xs ← (List.range n.val).mapM fun _ => Gen.resize (fun s => s * 2 / 3) PyArb.arb
+    if h.sorted then
+      return xs.mergeSort (fun a b => litLe (ToPyLit.toLit a) (ToPyLit.toLit b))
+    else
+      return xs
   shrink xs :=
     if xs.isEmpty then [] else
     let n := xs.length

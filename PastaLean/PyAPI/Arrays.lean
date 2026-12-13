@@ -82,7 +82,8 @@ def pyArrayPopRest {α : Type} (xs : Array α) (idx : Int := -1) : Array α :=
 
 /-- `deque.popleft()` head element. -/
 def pyArrayPopLeftValue {α : Type} [Inhabited α] (xs : Array α) : α :=
-  if xs.size > 0 then xs[0]! else default
+  if xs.size > 0 then xs[0]!
+  else PastaLean.pyPanic "IndexError: pop from an empty deque"
 
 /-- `deque.popleft()` rest — O(n) head-drop (`Array` is a poor deque; correctness over speed here). -/
 def pyArrayPopLeftRest {α : Type} (xs : Array α) : Array α := xs.toList.tail.toArray
@@ -130,10 +131,6 @@ instance {α : Type} [DecidableEq α] : PyCount (Array α) α where
   pyCount xs elem := pyListCount xs.toList elem
 
 instance {α : Type} [DecidableEq α] : PyIndex (Array α) α where
-  pyIndex xs elem start :=
-    if start ≤ 0 then pyListIndex xs.toList elem
-    else match pyListIndex (xs.toList.drop start.toNat) elem with
-      | -1 => -1
-      | i => i + start
+  pyIndex xs elem start := pyListIndex xs.toList elem start
 
 end PastaLean

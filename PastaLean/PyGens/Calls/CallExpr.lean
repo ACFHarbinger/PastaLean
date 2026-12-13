@@ -1389,10 +1389,21 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
       else
         `(doElem| let _ := $t)
 
+/-- Leftover `**expr` after `packVariadicCalls`. A `**kwargs` parameter absorbs those into a dict;
+anything still here would otherwise be dropped (a silent miscompile). -/
+def refuseUnpackedKeywords (json : Json) : PygenM Unit := do
+  let unpacks := (json.getObjValAs? (Array Json) "kw_unpacks").toOption.getD #[]
+  unless unpacks.isEmpty do
+    throwError "keyword argument unpacking (**expr) is not supported"
+
 @[pygen "Call"]
 def callSyntax : (kind : SyntaxNodeKind) → Json → PygenM (TSyntax kind)
-  | `term, json => callSyntaxTerm json
-  | `doElem, json => callSyntaxDoElem json
+  | `term, json => do
+      refuseUnpackedKeywords json
+      callSyntaxTerm json
+  | `doElem, json => do
+      refuseUnpackedKeywords json
+      callSyntaxDoElem json
   | _, _ => throwError s!"Unsupported syntax category for Call node"
 
 @[pygen "Attribute"]

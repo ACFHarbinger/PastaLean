@@ -130,71 +130,144 @@ partial def functionArgTypeSyntax? (annotationJson : Json) : PygenM (Option (TSy
   -- `X | None` (`Optional`) and forward-ref strings: `TypeInfer` handles them (run-suffixed).
   | _ => seqAwareTypeSyntax? annotationJson
 
+/-- One Python parameter (`arg` JSON) as a Lean ident plus the type we can preserve. Shared by
+positional, `*args` and `**kwargs` binders. -/
+def functionArgInfoOne (arg : Json) (heapRefTypes : Bool := false) :
+    PygenM (TSyntax `ident × Option (TSyntax `term)) := do
+  let .ok argName := arg.getObjValAs? String "arg" | throwError
+    s!"FuncDef argument does not have an 'arg' field or it is not a string: {arg}"
+  -- A closure-promoted variable CELL param (`--heap`): its Lean type is `Ref (heapTypeSyntax ann)`
+  -- — `Ref Int` for a scalar cell, `Ref (Ref (List Int))` for a container/object cell (one extra
+  -- `Ref` over the ordinary heap type). The annotation rides on the arg (`annotation` or `_ty`).
+  if (← getHeapMode) && arg.getObjValAs? Bool "_heap_cell_param" == .ok true then
+    let annJson? : Option Json :=
+      match jsonFieldOption arg "annotation" with
+      | some a => if a.isNull then jsonFieldOption arg "_ty" else some a
+      | none => jsonFieldOption arg "_ty"
+    let pty := match annJson? with
+      | some ann => TypeInfer.ofAnnotation ann
+      | none => .int
+    let cellTy ← `(PastaLean.Ref $(← heapTypeSyntax pty))
+    return (mkIdent argName.toName, some cellTy)
+  -- A container/object parameter (`--heap`, free-function path): passed by reference, so its type is
+  -- its HEAP type (`Ref (List Int)` / `Ref C`). `.unknown` (object/Any) stays untyped (Lean infers);
+  -- scalars fall through to the value logic below.
+  if heapRefTypes && (← getHeapMode) then
+    let annJson? : Option Json :=
+      match jsonFieldOption arg "annotation" with
+      | some a => if a.isNull then jsonFieldOption arg "_ty" else some a
+      | none => jsonFieldOption arg "_ty"
+    match annJson?.map TypeInfer.ofAnnotation with
+    | some pty =>
+        match pty with
+        | .list _ | .set _ | .dict _ _ | .cls _ =>
+            return (mkIdent argName.toName, some (← heapTypeSyntax pty))
+        | _ => pure ()
+    | none => pure ()
+  -- A parameter the per-variable real-flow pass stamped `_real` receives an `ℝ` value at some
+  -- call site → ascribe `ℝ` (exact mode), overriding the annotation. Everything else stays `ℚ`.
+  let isRealParam := (← getNumericMode) == .exact && arg.getObjValAs? Bool "_real" == .ok true
+  let ty? ← withRealContext isRealParam do
+    -- An inference `_ty` override (a nullable node param widened `TreeNode` → `Optional[TreeNode]`)
+    -- wins over the bare annotation — otherwise the emitted param would clash with the Option args
+    -- the body recurses with. Only such widened params carry `_ty` alongside an annotation.
+    match ← stampedTypeSyntax? arg with
+    | some t => pure (some t)
+    | none =>
+      match jsonFieldOption arg "annotation" with
+      -- Real-marked params lower their annotation under real-context so `float` → `ℝ` while the
+      -- container shape is preserved (`list[list[float]]` → `List (List ℝ)`, scalar → `ℝ`).
+      | some annotationJson =>
+          -- An explicit `Any`/`object` that inference did not refine (no `_ty`) is dynamic: `PyAny`.
+          if [some "Any", some "object"].contains (annotationJson.getObjValAs? String "id").toOption then
+            pure (some (mkIdent ``PastaLean.PyAny))
+          else functionArgTypeSyntax? annotationJson
+      -- No annotation and no `_ty`: a bare `ℝ` if real, else untyped.
+      | none => if isRealParam then pure (some (← `(Real))) else pure none
+  return (mkIdent argName.toName, ty?)
+
+/-- The inferred/annotated type of a parameter, used to decide whether `*args`/`**kwargs` are
+already a list/dict or still an element/value type that must be wrapped. -/
+def argAnnType? (arg : Json) : Option TypeInfer.PyType :=
+  let ann? := (jsonFieldOption arg "_ty").orElse (fun _ =>
+    match jsonFieldOption arg "annotation" with
+    | some a => if a.isNull then none else some a
+    | none => none)
+  ann?.map (TypeInfer.ofAnnotation ·)
+
+/-- `*args` is a list. An inferred/annotated `list[T]` is used as-is; a scalar annotation
+(`*nums: int`) is the element type; unknown becomes `List _` so `sum(nums)` can pin it. -/
+def variadicListType (arg : Json) (inner? : Option (TSyntax `term)) : PygenM (TSyntax `term) := do
+  match argAnnType? arg, inner? with
+  | some (.list _), some t => pure t
+  | some (.list _), none => `(List PastaLean.PyAny)
+  | _, some t => `(List $t)
+  | _, none => `(List _)
+
+/-- Type of a JSON `Constant` used as a parameter default (`sep=""` → `String`). -/
+def constantDefaultTypeSyntax? (d : Json) : PygenM (Option (TSyntax `term)) := do
+  unless jsonNodeType? d == some "Constant" do return none
+  match (d.getObjVal? "value").toOption with
+  | some (.str _) => return some (mkIdent ``String)
+  | some (.bool _) => return some (mkIdent ``Bool)
+  | some (.num n) =>
+      if n.exponent != 0 then
+        match ← getNumericMode with
+        | .exact => return some (mkIdent ``Rat)
+        | .approx => return some (mkIdent ``Float)
+      else return some (mkIdent ``Int)
+  | _ => return none
+
+/-- `**kwargs` is a string-keyed dict. An inferred `dict[str, T]` is used as-is; a scalar
+annotation is the value type; unknown values stay a hole so a homogeneous call site can pin them. -/
+def variadicDictType (arg : Json) (inner? : Option (TSyntax `term)) : PygenM (TSyntax `term) := do
+  match argAnnType? arg, inner? with
+  | some (.dict _ _), some t => pure t
+  | some (.dict _ _), none => `(Std.HashMap String PastaLean.PyAny)
+  | _, some t => `(Std.HashMap String $t)
+  | _, none => `(Std.HashMap String _)
+
 /-- Read Python function parameters as Lean idents plus any simple type annotations we can preserve.
 `heapRefTypes` (free-function paths under `--heap`): a container/object parameter is typed its HEAP
 type (`Ref (List Int)` / `Ref C`) since callers pass it by reference; class-method/lambda callers
-leave it `false` (they build their own arg types). -/
+leave it `false` (they build their own arg types). Includes positional-only, `*args`, keyword-only
+and `**kwargs` — `*args` as a list, `**kwargs` as a `HashMap String _`. -/
 def functionArgInfos (json : Json) (heapRefTypes : Bool := false) :
     PygenM (Array (TSyntax `ident × Option (TSyntax `term))) := do
   let .ok args := json.getObjVal? "args" | throwError
     s!"FuncDef node does not have an 'args' field or it is not a JSON value: {json}"
   let .ok argsArray := args.getObjValAs? (Array Json) "args" | throwError
     s!"FuncDef args does not have an 'args' field or it is not a JSON value: {args}"
+  let posonly := (args.getObjValAs? (Array Json) "posonlyargs").toOption.getD #[]
+  let kwonly := (args.getObjValAs? (Array Json) "kwonlyargs").toOption.getD #[]
+  let vararg? : Option Json :=
+    match (args.getObjVal? "vararg").toOption with
+    | some v => if v.isNull then none else some v
+    | none => none
+  let kwarg? : Option Json :=
+    match (args.getObjVal? "kwarg").toOption with
+    | some v => if v.isNull then none else some v
+    | none => none
+  let kwDefs := (args.getObjValAs? (Array Json) "kw_defaults").toOption.getD #[]
   let mut argInfos := #[]
-  for arg in argsArray do
-    let .ok argName := arg.getObjValAs? String "arg" | throwError
-      s!"FuncDef argument does not have an 'arg' field or it is not a string: {arg}"
-    -- A closure-promoted variable CELL param (`--heap`): its Lean type is `Ref (heapTypeSyntax ann)`
-    -- — `Ref Int` for a scalar cell, `Ref (Ref (List Int))` for a container/object cell (one extra
-    -- `Ref` over the ordinary heap type). The annotation rides on the arg (`annotation` or `_ty`).
-    if (← getHeapMode) && arg.getObjValAs? Bool "_heap_cell_param" == .ok true then
-      let annJson? : Option Json :=
-        match jsonFieldOption arg "annotation" with
-        | some a => if a.isNull then jsonFieldOption arg "_ty" else some a
-        | none => jsonFieldOption arg "_ty"
-      let pty := match annJson? with
-        | some ann => TypeInfer.ofAnnotation ann
-        | none => .int
-      let cellTy ← `(PastaLean.Ref $(← heapTypeSyntax pty))
-      argInfos := argInfos.push (mkIdent argName.toName, some cellTy)
-      continue
-    -- A container/object parameter (`--heap`, free-function path): passed by reference, so its type is
-    -- its HEAP type (`Ref (List Int)` / `Ref C`). `.unknown` (object/Any) stays untyped (Lean infers);
-    -- scalars fall through to the value logic below.
-    if heapRefTypes && (← getHeapMode) then
-      let annJson? : Option Json :=
-        match jsonFieldOption arg "annotation" with
-        | some a => if a.isNull then jsonFieldOption arg "_ty" else some a
-        | none => jsonFieldOption arg "_ty"
-      match annJson?.map TypeInfer.ofAnnotation with
-      | some pty =>
-          match pty with
-          | .list _ | .set _ | .dict _ _ | .cls _ =>
-              argInfos := argInfos.push (mkIdent argName.toName, some (← heapTypeSyntax pty))
-              continue
-          | _ => pure ()
-      | none => pure ()
-    -- A parameter the per-variable real-flow pass stamped `_real` receives an `ℝ` value at some
-    -- call site → ascribe `ℝ` (exact mode), overriding the annotation. Everything else stays `ℚ`.
-    let isRealParam := (← getNumericMode) == .exact && arg.getObjValAs? Bool "_real" == .ok true
-    let ty? ← withRealContext isRealParam do
-      -- An inference `_ty` override (a nullable node param widened `TreeNode` → `Optional[TreeNode]`)
-      -- wins over the bare annotation — otherwise the emitted param would clash with the Option args
-      -- the body recurses with. Only such widened params carry `_ty` alongside an annotation.
-      match ← stampedTypeSyntax? arg with
+  for arg in posonly ++ argsArray do
+    argInfos := argInfos.push (← functionArgInfoOne arg heapRefTypes)
+  if let some va := vararg? then
+    let (id, ty?) ← functionArgInfoOne va heapRefTypes
+    argInfos := argInfos.push (id, some (← variadicListType va ty?))
+  for i in [0:kwonly.size] do
+    let arg := kwonly[i]!
+    let (id, ty?) ← functionArgInfoOne arg heapRefTypes
+    let ty? ← match ty? with
       | some t => pure (some t)
       | none =>
-        match jsonFieldOption arg "annotation" with
-        -- Real-marked params lower their annotation under real-context so `float` → `ℝ` while the
-        -- container shape is preserved (`list[list[float]]` → `List (List ℝ)`, scalar → `ℝ`).
-        | some annotationJson =>
-            -- An explicit `Any`/`object` that inference did not refine (no `_ty`) is dynamic: `PyAny`.
-            if [some "Any", some "object"].contains (annotationJson.getObjValAs? String "id").toOption then
-              pure (some (mkIdent ``PastaLean.PyAny))
-            else functionArgTypeSyntax? annotationJson
-        -- No annotation and no `_ty`: a bare `ℝ` if real, else untyped.
-        | none => if isRealParam then pure (some (← `(Real))) else pure none
-    argInfos := argInfos.push (mkIdent argName.toName, ty?)
+          match kwDefs[i]? with
+          | some d => if d.isNull then pure none else constantDefaultTypeSyntax? d
+          | none => pure none
+    argInfos := argInfos.push (id, ty?)
+  if let some kw := kwarg? then
+    let (id, ty?) ← functionArgInfoOne kw heapRefTypes
+    argInfos := argInfos.push (id, some (← variadicDictType kw ty?))
   return argInfos
 
 def functionBodyElems (json : Json) : PygenM (Array Json) := do
@@ -724,6 +797,19 @@ instead of being a partial application. `none` when there are no defaults (calle
 lambda form). Pair with a body built from EMPTY `argInfos` (un-wrapped, referencing the params). -/
 def functionParamBinders? (json : Json) (argInfos : Array (TSyntax `ident × Option (TSyntax `term))) :
     PygenM (Option (Array (TSyntax ``Lean.Parser.Term.bracketedBinder))) := do
+  -- Variadic functions always receive a packed list/dict at every call site (defaults filled
+  -- there), so they stay in the lambda form. Applying `args.defaults` to `argInfos` would
+  -- mis-align once `*args`/`**kwargs` sit in the binder list.
+  let argsJson := (json.getObjVal? "args").toOption.getD Json.null
+  let hasStar (field : String) : Bool :=
+    match (argsJson.getObjVal? field).toOption with
+    | some v => !v.isNull
+    | none => false
+  if hasStar "vararg" || hasStar "kwarg" then return none
+  -- Keyword-only defaults live in `kw_defaults`, not `args.defaults`; mixing them into
+  -- `argInfos` would attach the wrong default (or none) to the last positional param.
+  let kwonly := (argsJson.getObjValAs? (Array Json) "kwonlyargs").toOption.getD #[]
+  if !kwonly.isEmpty then return none
   let defaults := functionParamDefaults json
   if defaults.isEmpty then return none
   let offset := argInfos.size - defaults.size

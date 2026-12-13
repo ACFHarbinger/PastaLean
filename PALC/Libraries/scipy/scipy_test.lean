@@ -1,4 +1,5 @@
 import Libraries.scipy.ScipyDef
+import Libraries.scipy.LinalgLu
 
 namespace Libraries.scipy
 
@@ -45,10 +46,18 @@ namespace Libraries.scipy
 
 /-- info: -2.000000 -/
 #guard_msgs in
-#eval pyScipyDet [[1.0, 2.0], [3.0, 4.0]]
+#eval pyScipyLinalgDet [[1.0, 2.0], [3.0, 4.0]]
 
 /-- info: 9.000000 -/
 #guard_msgs in
-#eval pyScipyDet [[2.0, 0.0, 1.0], [1.0, 3.0, 2.0], [1.0, 0.0, 2.0]]
+#eval pyScipyLinalgDet [[2.0, 0.0, 1.0], [1.0, 3.0, 2.0], [1.0, 0.0, 2.0]]
+
+/-- info: [[-2.000000, 1.000000], [1.500000, -0.500000]] -/
+#guard_msgs in
+#eval pyScipyLinalgInv [[1.0, 2.0], [3.0, 4.0]]
+
+/-- info: [[-4.000000], [4.500000]] -/
+#guard_msgs in
+#eval pyScipyLinalgSolve [[1.0, 2.0], [3.0, 4.0]] [[5.0], [6.0]]
 
 end Libraries.scipy

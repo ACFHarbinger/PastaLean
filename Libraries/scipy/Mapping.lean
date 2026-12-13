@@ -30,7 +30,9 @@ def pythonScipyMemberMap? (member : String) : Option Lean.Name :=
   | "hmean" => some ``pyScipyHmean
   -- scipy.linalg
   | "norm" => some ``pyScipyNorm
-  | "det" => some ``pyScipyDet
+  | "det" => some ``pyScipyLinalgDet
+  | "inv" => some ``pyScipyLinalgInv
+  | "solve" => some ``pyScipyLinalgSolve
   | "lu" => some ``pyScipyLinalgLu
   | "cholesky" => some ``Libraries.numpy.pyScipyCholesky
   | "qr" => some ``Libraries.numpy.pyScipyQr
