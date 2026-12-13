@@ -16,29 +16,34 @@ from operator import *
 from math import *
 
 def getDescentPeriods(prices: List[int]) -> int:
-    # No external precondition needed
-    # We'll prove safety of all indexing and nonnegativity of the result
+    Requires(len(prices) >= 1)
+    # A smooth descent period is a contiguous subarray where each step drops by exactly 1
+    # (a single day always counts). The result is the number of such subarrays.
+    Ensures(
+        Result()
+        == sum(
+            1
+            for i in range(len(prices))
+            for j in range(i, len(prices))
+            if all(prices[k - 1] - prices[k] == 1 for k in range(i + 1, j + 1))
+        )
+    )
     ans = 0
     i = 0
     n = len(prices)
-    Ensures(ans >= 0)  # the total count is always nonnegative
-    # outer loop: scan start of each descent segment
     while i < n:
         Invariant(0 <= i)
         Invariant(i <= n)
         Invariant(ans >= 0)
         Decreases(n - i)
-        # inner loop: extend the descent run as long as each step drops by exactly 1
         j = i + 1
         while j < n and prices[j - 1] - prices[j] == 1:
             Invariant(0 <= j)
             Invariant(j <= n)
             Decreases(n - j)
             j += 1
-        # at least the 1-day segment
         cnt = j - i
         Assert(cnt >= 1)
-        # add number of sub-periods in this descent: 1 + 2 + ... + cnt
         ans += (1 + cnt) * cnt // 2
         i = j
     return ans

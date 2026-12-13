@@ -1,6 +1,7 @@
+from typing import List
 from contracts import *
 
-def maximum(arr, k):
+def maximum(arr: List[int], k: int):
     """
     Given an array arr of integers and a positive integer k, return a sorted list 
     of length k with the maximum k numbers in arr.
@@ -27,6 +28,7 @@ def maximum(arr, k):
     """
     Requires(0 <= k)
     Requires(k <= len(arr))
+    Requires(all(type(x) == int for x in arr))
 
     # The result has length k.
     Ensures(len(Result()) == k)

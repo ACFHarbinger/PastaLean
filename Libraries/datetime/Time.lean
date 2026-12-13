@@ -102,6 +102,16 @@ def time.utcoffset := fun (self : time) ↦
 
 attribute [simp, taste_ingr] time.utcoffset
 
+def time.tzname := fun (self : time) ↦
+  (show Option String from
+    Id.run
+      (do
+        if let some tz := self._tzinfo then
+          return some tz.tzname
+        return Option.none))
+
+attribute [simp, taste_ingr] time.tzname
+
 def time._to_microseconds := fun (self : time) ↦
   ((self._hour *ₚ (60 : Int) +ₚ self._minute) *ₚ (60 : Int) +ₚ self._second) *ₚ (1000000 : Int) +ₚ self._microsecond -ₚ
     _offset_of self._tzinfo
@@ -118,8 +128,10 @@ def time.isoformat (self : time) (timespec : String := "auto") :=
 attribute [simp] time.isoformat
 
 def time.strftime := fun (self : time) ↦ fun (fmt : String) ↦
+  let zstr := match self.utcoffset with | none => "" | some o => _format_offset o ""
+  let Zstr := match self.tzname with | none => "" | some n => n
   _strftime fmt (1900 : Int) (1 : Int) (1 : Int) self._hour self._minute self._second self._microsecond (0 : Int)
-    (1 : Int)
+    (1 : Int) zstr Zstr
 
 attribute [simp, taste_ingr] time.strftime
 
@@ -300,9 +312,19 @@ def time'rn.isoformat (self : time'rn) (timespec : String := "auto") :=
       return p'_ret_1) :
     PastaLean.PyExcept _)
 
+def time'rn.tzname := fun (self : time'rn) ↦
+  (show Option String from
+    Id.run
+      (do
+        if let some tz := self._tzinfo then
+          return some tz.tzname
+        return Option.none))
+
 def time'rn.strftime := fun (self : time'rn) ↦ fun (fmt : String) ↦
+  let zstr := match self.utcoffset with | none => "" | some o => _format_offset'rn o ""
+  let Zstr := match self.tzname with | none => "" | some n => n
   _strftime'rn fmt (1900 : Int) (1 : Int) (1 : Int) self._hour self._minute self._second self._microsecond (0 : Int)
-    (1 : Int)
+    (1 : Int) zstr Zstr
 
 def time'rn.replace (self : time'rn) (hour : Int := -(1 : Int)) (minute : Int := -(1 : Int))
     (second : Int := -(1 : Int)) (microsecond : Int := -(1 : Int)) :=

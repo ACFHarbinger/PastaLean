@@ -16,6 +16,19 @@ from math import *
 from contracts import *
 
 
+def _queue_reconstructable(people: List[List[int]]) -> bool:
+    # "It is guaranteed that the queue can be reconstructed."
+    ans = []
+    for p in sorted(people, key=lambda x: (-x[0], x[1])):
+        if p[1] > len(ans):
+            return False
+        ans.insert(p[1], p)
+    return all(
+        p[1] == sum(1 for j in range(i) if ans[j][0] >= p[0])
+        for i, p in enumerate(ans)
+    )
+
+
 def reconstructQueue(people: List[List[int]]) -> List[List[int]]:
     """
     Reconstructs a queue based on people's heights and the number of
@@ -25,6 +38,9 @@ def reconstructQueue(people: List[List[int]]) -> List[List[int]]:
     """
     Requires(all(len(p) == 2 for p in people))
     Requires(all(p[0] >= 0 and p[1] >= 0 for p in people))
+    Requires(len(people) >= 1)
+    Requires(all(p[1] < len(people) for p in people))
+    Requires(_queue_reconstructable(people))
 
     # The result is a permutation of the input.
     Ensures(len(Result()) == len(people))

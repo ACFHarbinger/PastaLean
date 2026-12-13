@@ -55,10 +55,94 @@ def timedelta.checked (t : timedelta) : PastaLean.ProofMode.PyProofM timedelta :
     throw (PastaLean.PyException.Raise "OverflowError" s!"days={t._days}; must have magnitude <= 999999999")
   else pure t
 
+/-- A `timedelta` constructor argument: ints stay exact; floats follow CPython's IEEE `modf` path. -/
+inductive TdArg where
+  | int : Int → TdArg
+  | float : Float → TdArg
+  deriving Inhabited, Repr
+
+instance : Coe Int TdArg where coe := TdArg.int
+instance : Coe Nat TdArg where coe n := TdArg.int n
+instance : Coe Float TdArg where coe := TdArg.float
+
+instance : Neg TdArg where
+  neg
+    | .int n => .int (-n)
+    | .float x => .float (-x)
+
+def TdArg.add : TdArg → TdArg → TdArg
+  | .int a, .int b => .int (a + b)
+  | .int a, .float b => .float (PastaLean.pyIntToFloat a + b)
+  | .float a, .int b => .float (a + PastaLean.pyIntToFloat b)
+  | .float a, .float b => .float (a + b)
+
+def TdArg.mulInt : TdArg → Int → TdArg
+  | .int a, k => .int (a * k)
+  | .float a, k => .float (a * PastaLean.pyIntToFloat k)
+
+/-- CPython `_pydatetime.timedelta.__new__`: mix ints (exact) and floats (`modf` + `round`). -/
+def _timedelta_normalize (days seconds microseconds milliseconds minutes hours weeks : TdArg) : Int × Int × Int :=
+  Id.run
+    (do
+      let mut days := TdArg.add days (weeks.mulInt 7)
+      let mut seconds := TdArg.add seconds (TdArg.add (minutes.mulInt 60) (hours.mulInt 3600))
+      let mut microseconds := TdArg.add microseconds (milliseconds.mulInt 1000)
+      let mut d : Int := (0 : Int)
+      let mut s : Int := (0 : Int)
+      let mut daysecondsfrac : Float := 0.0
+      match days with
+      | .float df =>
+        let mf := _float_modf df
+        let mf2 := _float_modf (Prod.fst mf * (24.0 * 3600.0))
+        s := PastaLean.pyFloatToInt (Prod.snd mf2)
+        d := PastaLean.pyFloatToInt (Prod.snd mf)
+        daysecondsfrac := Prod.fst mf2
+      | .int di =>
+        d := di
+      let mut secondsfrac : Float := 0.0
+      match seconds with
+      | .float sf =>
+        let mf := _float_modf sf
+        let secondsI := PastaLean.pyFloatToInt (Prod.snd mf)
+        secondsfrac := Prod.fst mf + daysecondsfrac
+        let p := PastaLean.pyDivmod secondsI ((24 : Int) *ₚ (3600 : Int))
+        d := d +ₚ Prod.fst p
+        s := s +ₚ Prod.snd p
+      | .int si =>
+        secondsfrac := daysecondsfrac
+        let p := PastaLean.pyDivmod si ((24 : Int) *ₚ (3600 : Int))
+        d := d +ₚ Prod.fst p
+        s := s +ₚ Prod.snd p
+      let usdouble := secondsfrac * 1000000.0
+      let mut usec : Int := (0 : Int)
+      match microseconds with
+      | .float uf =>
+        usec := PastaLean.pyFloatRoundInt (uf + usdouble)
+        let p1 := PastaLean.pyDivmod usec (1000000 : Int)
+        let p2 := PastaLean.pyDivmod (Prod.fst p1) ((24 : Int) *ₚ (3600 : Int))
+        d := d +ₚ Prod.fst p2
+        s := s +ₚ Prod.snd p2
+        usec := Prod.snd p1
+      | .int ui =>
+        let p1 := PastaLean.pyDivmod ui (1000000 : Int)
+        let p2 := PastaLean.pyDivmod (Prod.fst p1) ((24 : Int) *ₚ (3600 : Int))
+        d := d +ₚ Prod.fst p2
+        s := s +ₚ Prod.snd p2
+        usec := PastaLean.pyFloatRoundInt (PastaLean.pyIntToFloat (Prod.snd p1) + usdouble)
+      let p3 := PastaLean.pyDivmod usec (1000000 : Int)
+      s := s +ₚ Prod.fst p3
+      usec := Prod.snd p3
+      let p4 := PastaLean.pyDivmod s ((24 : Int) *ₚ (3600 : Int))
+      d := d +ₚ Prod.fst p4
+      s := Prod.snd p4
+      return (d, (s, usec)))
+
 /-- `timedelta(days, seconds, microseconds, milliseconds, minutes, hours, weeks)`. -/
-def timedelta.new (days : Int := 0) (seconds : Int := 0) (microseconds : Int := 0) (milliseconds : Int := 0)
-    (minutes : Int := 0) (hours : Int := 0) (weeks : Int := 0) : PastaLean.ProofMode.PyProofM timedelta :=
-  timedelta.checked (timedelta.ofParts days seconds microseconds milliseconds minutes hours weeks)
+def timedelta.new (days : TdArg := TdArg.int 0) (seconds : TdArg := TdArg.int 0) (microseconds : TdArg := TdArg.int 0)
+    (milliseconds : TdArg := TdArg.int 0) (minutes : TdArg := TdArg.int 0) (hours : TdArg := TdArg.int 0)
+    (weeks : TdArg := TdArg.int 0) : PastaLean.ProofMode.PyProofM timedelta :=
+  let p := _timedelta_normalize days seconds microseconds milliseconds minutes hours weeks
+  timedelta.checked (timedelta.ofParts (Prod.fst p) (Prod.fst (Prod.snd p)) (Prod.snd (Prod.snd p)))
 
 def timedelta.days := fun (self : timedelta) ↦ self._days
 
@@ -263,9 +347,11 @@ def timedelta'rn.checked (t : timedelta'rn) : PastaLean.PyExcept timedelta'rn :=
   else pure t
 
 /-- `timedelta(days, seconds, microseconds, milliseconds, minutes, hours, weeks)`. -/
-def timedelta'rn.new (days : Int := 0) (seconds : Int := 0) (microseconds : Int := 0) (milliseconds : Int := 0)
-    (minutes : Int := 0) (hours : Int := 0) (weeks : Int := 0) : PastaLean.PyExcept timedelta'rn :=
-  timedelta'rn.checked (timedelta'rn.ofParts days seconds microseconds milliseconds minutes hours weeks)
+def timedelta'rn.new (days : TdArg := TdArg.int 0) (seconds : TdArg := TdArg.int 0)
+    (microseconds : TdArg := TdArg.int 0) (milliseconds : TdArg := TdArg.int 0) (minutes : TdArg := TdArg.int 0)
+    (hours : TdArg := TdArg.int 0) (weeks : TdArg := TdArg.int 0) : PastaLean.PyExcept timedelta'rn :=
+  let p := _timedelta_normalize days seconds microseconds milliseconds minutes hours weeks
+  timedelta'rn.checked (timedelta'rn.ofParts (Prod.fst p) (Prod.fst (Prod.snd p)) (Prod.snd (Prod.snd p)))
 
 def timedelta'rn.days := fun (self : timedelta'rn) ↦ self._days
 

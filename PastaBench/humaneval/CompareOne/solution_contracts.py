@@ -1,5 +1,14 @@
 from contracts import *
 
+
+def _numeric(x) -> bool:
+    s = str(x).replace(",", ".")
+    t = s[1:] if s[:1] == "-" else s
+    if t.count(".") > 1:
+        return False
+    return t.replace(".", "").isdigit()
+
+
 def compare_one(a, b):
     """
     Create a function that takes integers, floats, or strings representing
@@ -12,6 +21,13 @@ def compare_one(a, b):
     compare_one("5,1", "6") ➞ "6"
     compare_one("1", 1) ➞ None
     """
+    Requires(a is not None)
+    Requires(b is not None)
+    # bool is a subclass of int; the problem takes integers, floats, or numeric strings, not bools.
+    Requires(type(a) == int or type(a) == float or type(a) == str)
+    Requires(type(b) == int or type(b) == float or type(b) == str)
+    Requires(_numeric(a))
+    Requires(_numeric(b))
     # The postcondition captures the full behavior: the result is determined by the numeric
     # values of the inputs, after normalizing string representations.
     Ensures(

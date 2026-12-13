@@ -80,6 +80,10 @@ attribute [taste_ingr]
   Libraries.scipy.pyScipyLinalgLu_reconstruct
   Libraries.scipy.pyLuDetField_det
   Libraries.scipy.pyLuInvField_mul
+  Libraries.scipy.pyLuInvField_mul_left
+  Libraries.scipy.pyLuSolveField_mul
+  Libraries.scipy.pyLuSolveMatField_mul
+  Libraries.scipy.pyLuField_reconstruct_rect
   Libraries.numpy.pyNumpyQrR_spec
   Libraries.numpy.pyScipyQrR_spec
   Libraries.numpy.pyGsField_spec
@@ -95,6 +99,7 @@ attribute [taste_ingr]
   Libraries.scipy.LU.lu_back
   Libraries.scipy.LU.luSolve_mulVec
   Libraries.scipy.LU.luInv_mul
+  Libraries.scipy.LU.luInv_mul_left
   Libraries.scipy.LU.luRect_perm_mul
   Libraries.scipy.LU.luRect_scipy
   Libraries.scipy.LU.luRect_k

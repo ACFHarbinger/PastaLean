@@ -15,11 +15,18 @@ from string import *
 from operator import *
 from math import *
 
+def _tested_count(batteryPercentages: List[int]) -> int:
+    # Device i is tested iff its battery still exceeds the number of devices already tested
+    # (each prior test decrements every later battery by 1, floored at 0).
+    t = 0
+    for x in batteryPercentages:
+        t += x > t
+    return t
+
+
 def countTestedDevices(batteryPercentages: List[int]) -> int:
-    # The result is the H-index: the largest k such that at least k entries are ≥ k.
-    Ensures(sum(1 for x in batteryPercentages if x >= Result()) >= Result())
-    Ensures(all(sum(1 for x in batteryPercentages if x >= k) < k
-                for k in range(Result() + 1, len(batteryPercentages) + 1)))
+    Requires(all(x >= 0 for x in batteryPercentages))
+    Ensures(Result() == _tested_count(batteryPercentages))
     ans = 0
     for x in batteryPercentages:
         ans += x > ans

@@ -1484,6 +1484,8 @@ partial def stampUnpackShape (target : Json) (ty : PyType) : Json :=
         let t := target.setObjVal! "elts" (Json.arr newElts)
         -- Stamp the whole element's type so a comprehension's lambda param `_pair` is ascribed —
         -- otherwise Lean infers it from the body (`c*ₚv` → `ℤ×ℤ`) and clashes with the real element.
+        -- Codegen lowers this through `pyTypeSyntax?`, so a float pair is `ℚ × ℚ` in exact mode
+        -- and `Float × Float` in the run twin — not a fixed `ℚ` ascription over `List Float`.
         let t := match toAnnotation? ty with | some ann => t.setObjVal! "_pair_ty" ann | none => t
         match ty with
         | .list _ => return t.setObjVal! "_list_unpack" (Json.bool true)

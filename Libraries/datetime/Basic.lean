@@ -230,6 +230,109 @@ def _now_local_us'rn : IO Int := do
   let offset := (rules.timezoneAt t).offset.second.val
   return t.toNanosecondsSinceUnixEpoch.val / 1000 + unixEpochUs + offset * 1000000
 
+/-- Monday of ISO week 1 (the week containing the year's first Thursday), as a proleptic ordinal. -/
+def _isoweek1monday (year : Int) : Int :=
+  let firstday := _ymd2ord year (1 : Int) (1 : Int)
+  let firstweekday := (firstday +ₚ (6 : Int)) %ₚ (7 : Int)
+  let week1monday := firstday -ₚ firstweekday
+  if firstweekday > (3 : Int) then week1monday +ₚ (7 : Int) else week1monday
+
+attribute [simp, taste_ingr] _isoweek1monday
+
+/-- `(iso_year, iso_week, iso_weekday)` with Monday = 1 … Sunday = 7. -/
+def _isocalendar_parts (year : Int) (month : Int) (day : Int) : Int × Int × Int :=
+  Id.run
+    (do
+      let mut year := year
+      let today := _ymd2ord year month day
+      let mut week1monday := _isoweek1monday year
+      let p'_unpack_value_1 := PastaLean.pyDivmod (today -ₚ week1monday) (7 : Int)
+      let mut week := Prod.fst p'_unpack_value_1
+      let mut wday := Prod.snd p'_unpack_value_1
+      if h_1 : week < (0 : Int) then
+        year := year -ₚ (1 : Int)
+        week1monday := _isoweek1monday year
+        let p'_unpack_value_2 := PastaLean.pyDivmod (today -ₚ week1monday) (7 : Int)
+        week := Prod.fst p'_unpack_value_2
+        wday := Prod.snd p'_unpack_value_2
+      else if h_2 : week ≥ (52 : Int) then
+        if h_3 : today ≥ _isoweek1monday (year +ₚ (1 : Int)) then
+          year := year +ₚ (1 : Int)
+          week := (0 : Int)
+      return (year, (week +ₚ (1 : Int), wday +ₚ (1 : Int))))
+
+attribute [simp, taste_ingr] _isocalendar_parts
+
+def _isoweek_to_gregorian (year : Int) (week : Int) (day : Int) : Except String (Int × Int × Int) :=
+  if ¬(MINYEAR ≤ year ∧ year ≤ MAXYEAR) then
+    .error s!"Year is out of range: {year}"
+  else
+    let week_ok :=
+      if (0 : Int) < week ∧ week < (53 : Int) then true
+      else if week = (53 : Int) then
+        let first_weekday := _ymd2ord year (1 : Int) (1 : Int) %ₚ (7 : Int)
+        first_weekday = (4 : Int) ∨ (first_weekday = (3 : Int) ∧ PastaLean.pyTruthy (_is_leap year) = true)
+      else false
+    if ¬week_ok then .error s!"Invalid week: {week}"
+    else if ¬((0 : Int) < day ∧ day < (8 : Int)) then
+      .error s!"Invalid day: {day} (range is [1, 7])"
+    else
+      let day_offset := (week -ₚ (1 : Int)) *ₚ (7 : Int) +ₚ (day -ₚ (1 : Int))
+      let ord_day := _isoweek1monday year +ₚ day_offset
+      .ok (_ord2ymd ord_day)
+
+/-- Sunday-first week of year (`%U`): days before the first Sunday are week 0. `weekday` is Mon=0. -/
+def _week_sun (weekday : Int) (yday : Int) : Int :=
+  PastaLean.pyFloorDiv (yday +ₚ (6 : Int) -ₚ (weekday +ₚ (1 : Int)) %ₚ (7 : Int)) (7 : Int)
+
+attribute [simp, taste_ingr] _week_sun
+
+/-- Monday-first week of year (`%W`): days before the first Monday are week 0. `weekday` is Mon=0. -/
+def _week_mon (weekday : Int) (yday : Int) : Int :=
+  PastaLean.pyFloorDiv (yday +ₚ (6 : Int) -ₚ weekday) (7 : Int)
+
+attribute [simp, taste_ingr] _week_mon
+
+/-- Julian day of year from `%U`/`%W` plus a Monday=0 weekday, matching CPython `_calc_julian_from_U_or_W`. -/
+def _julian_from_U_or_W (year : Int) (week_of_year : Int) (day_of_week : Int) (week_starts_Mon : Bool) : Int :=
+  Id.run
+    (do
+      let mut first_weekday := (_ymd2ord year (1 : Int) (1 : Int) +ₚ (6 : Int)) %ₚ (7 : Int)
+      let mut day_of_week := day_of_week
+      if h_1 : ¬week_starts_Mon then
+        first_weekday := (first_weekday +ₚ (1 : Int)) %ₚ (7 : Int)
+        day_of_week := (day_of_week +ₚ (1 : Int)) %ₚ (7 : Int)
+      let week_0_length := ((7 : Int) -ₚ first_weekday) %ₚ (7 : Int)
+      if h_2 : week_of_year = (0 : Int) then
+        return (1 : Int) +ₚ day_of_week -ₚ first_weekday
+      let days_to_week := week_0_length +ₚ (7 : Int) *ₚ (week_of_year -ₚ (1 : Int))
+      return (1 : Int) +ₚ days_to_week +ₚ day_of_week)
+
+attribute [simp, taste_ingr] _julian_from_U_or_W
+
+/-- `math.modf`: fractional part (same sign as `x`) and trunc-toward-zero integer part, as floats. -/
+def _float_modf (x : Float) : Float × Float :=
+  let i := PastaLean.pyFloatToInt x
+  let iF := PastaLean.pyIntToFloat i
+  (x - iF, iF)
+
+/-- POSIX timestamp → `(unix seconds, microseconds)`, rounding the fraction half-even like CPython. -/
+def _split_timestamp (t : Float) : Int × Int :=
+  Id.run
+    (do
+      let p'_unpack := _float_modf t
+      let mut tsec := PastaLean.pyFloatToInt (Prod.snd p'_unpack)
+      let mut us := PastaLean.pyFloatRoundInt (Prod.fst p'_unpack * 1000000.0)
+      if h_1 : us ≥ (1000000 : Int) then
+        tsec := tsec +ₚ (1 : Int)
+        us := us -ₚ (1000000 : Int)
+      else if h_2 : us < (0 : Int) then
+        tsec := tsec -ₚ (1 : Int)
+        us := us +ₚ (1000000 : Int)
+      return (tsec, us))
+
+attribute [simp, taste_ingr] _split_timestamp
+
 def _check_date_fields : Int → Int → Int → PastaLean.ProofMode.PyProofM Unit := fun (year : Int) ↦
   fun (month : Int) ↦ fun (day : Int) ↦ do
   if h_1 : ¬(MINYEAR ≤ year ∧ year ≤ MAXYEAR) then 
@@ -422,9 +525,49 @@ def _parse_digits'rn : String → Int → Int → PastaLean.PyExcept Int := fun 
     value := value *ₚ (10 : Int) +ₚ PastaLean.pyOrd c -ₚ (48 : Int)
   return value
 
-def _strftime := fun (fmt : String) ↦ fun (year : Int) ↦ fun (month : Int) ↦ fun (day : Int) ↦
-  fun (hour : Int) ↦ fun (minute : Int) ↦ fun (second : Int) ↦ fun (microsecond : Int) ↦ fun (weekday : Int) ↦
-  fun (yday : Int) ↦
+/-- One `strftime` conversion specifier. `zstr`/`Zstr` are `%z`/`%Z` (empty when naive). C locale for `%c`/`%x`/`%X`. -/
+def _strftime_token (ch : String) (year : Int) (month : Int) (day : Int) (hour : Int) (minute : Int) (second : Int)
+    (microsecond : Int) (weekday : Int) (yday : Int) (zstr : String) (Zstr : String) : String :=
+  let iso := _isocalendar_parts year month day
+  let gy := Prod.fst iso
+  let gw := Prod.fst (Prod.snd iso)
+  let h12 :=
+    let h := hour %ₚ (12 : Int)
+    if h = (0 : Int) then (12 : Int) else h
+  let daySp := if day < (10 : Int) then " " +ₚ PastaLean.pyStr day else PastaLean.pyStr day
+  if ch = "Y" then _pad year (4 : Int)
+  else if ch = "y" then _pad (year %ₚ (100 : Int)) (2 : Int)
+  else if ch = "m" then _pad month (2 : Int)
+  else if ch = "d" then _pad day (2 : Int)
+  else if ch = "H" then _pad hour (2 : Int)
+  else if ch = "I" then _pad h12 (2 : Int)
+  else if ch = "p" then if hour < (12 : Int) then "AM" else "PM"
+  else if ch = "M" then _pad minute (2 : Int)
+  else if ch = "S" then _pad second (2 : Int)
+  else if ch = "f" then _pad microsecond (6 : Int)
+  else if ch = "j" then _pad yday (3 : Int)
+  else if ch = "a" then _DAYNAMES⦋weekday +ₚ (1 : Int)⦌
+  else if ch = "A" then _FULL_DAYNAMES⦋weekday +ₚ (1 : Int)⦌
+  else if ch = "b" then _MONTHNAMES⦋month⦌
+  else if ch = "B" then _FULL_MONTHNAMES⦋month⦌
+  else if ch = "w" then PastaLean.pyStr ((weekday +ₚ (1 : Int)) %ₚ (7 : Int))
+  else if ch = "u" then PastaLean.pyStr (weekday +ₚ (1 : Int))
+  else if ch = "U" then _pad (_week_sun weekday yday) (2 : Int)
+  else if ch = "W" then _pad (_week_mon weekday yday) (2 : Int)
+  else if ch = "G" then _pad gy (4 : Int)
+  else if ch = "V" then _pad gw (2 : Int)
+  else if ch = "c" then
+    _DAYNAMES⦋weekday +ₚ (1 : Int)⦌ +ₚ " " +ₚ _MONTHNAMES⦋month⦌ +ₚ " " +ₚ daySp +ₚ " " +ₚ _pad hour (2 : Int) +ₚ
+        ":" +ₚ _pad minute (2 : Int) +ₚ ":" +ₚ _pad second (2 : Int) +ₚ " " +ₚ _pad year (4 : Int)
+  else if ch = "x" then _pad month (2 : Int) +ₚ "/" +ₚ _pad day (2 : Int) +ₚ "/" +ₚ _pad (year %ₚ (100 : Int)) (2 : Int)
+  else if ch = "X" then _pad hour (2 : Int) +ₚ ":" +ₚ _pad minute (2 : Int) +ₚ ":" +ₚ _pad second (2 : Int)
+  else if ch = "z" then zstr
+  else if ch = "Z" then Zstr
+  else if ch = "%" then "%"
+  else "%" +ₚ ch
+
+def _strftime (fmt : String) (year : Int) (month : Int) (day : Int) (hour : Int) (minute : Int) (second : Int)
+    (microsecond : Int) (weekday : Int) (yday : Int) (zstr : String := "") (Zstr : String := "") : String :=
   Id.run
     (do
       let mut out : List String := []
@@ -433,157 +576,439 @@ def _strftime := fun (fmt : String) ↦ fun (year : Int) ↦ fun (month : Int) �
       while (i < n) do
         let mut ch : String := fmt⦋i⦌
         i := i +ₚ (1 : Int)
-        if h_1 : ch ≠ "%" ∨ i ≥ n then 
+        if h_1 : ch ≠ "%" ∨ i ≥ n then
           out := PastaLean.pyAppend out ch
           continue
         ch := fmt⦋i⦌
         i := i +ₚ (1 : Int)
-        if h_2 : ch = "Y" then 
-          out := PastaLean.pyAppend out (_pad year (4 : Int))
-        else
-          if h_3 : ch = "y" then 
-            out := PastaLean.pyAppend out (_pad (year %ₚ (100 : Int)) (2 : Int))
-          else
-            if h_4 : ch = "m" then 
-              out := PastaLean.pyAppend out (_pad month (2 : Int))
-            else
-              if h_5 : ch = "d" then 
-                out := PastaLean.pyAppend out (_pad day (2 : Int))
-              else
-                if h_6 : ch = "H" then 
-                  out := PastaLean.pyAppend out (_pad hour (2 : Int))
-                else
-                  if h_7 : ch = "I" then 
-                    let mut h12 : Int := hour %ₚ (12 : Int)
-                    if h_8 : h12 = (0 : Int) then 
-                      h12 := (12 : Int)
-                    out := PastaLean.pyAppend out (_pad h12 (2 : Int))
-                  else
-                    if h_8 : ch = "p" then 
-                      if h_9 : hour < (12 : Int) then 
-                        out := PastaLean.pyAppend out "AM"
-                      else
-                        out := PastaLean.pyAppend out "PM"
-                    else
-                      if h_9 : ch = "M" then 
-                        out := PastaLean.pyAppend out (_pad minute (2 : Int))
-                      else
-                        if h_10 : ch = "S" then 
-                          out := PastaLean.pyAppend out (_pad second (2 : Int))
-                        else
-                          if h_11 : ch = "f" then 
-                            out := PastaLean.pyAppend out (_pad microsecond (6 : Int))
-                          else
-                            if h_12 : ch = "j" then 
-                              out := PastaLean.pyAppend out (_pad yday (3 : Int))
-                            else
-                              if h_13 : ch = "a" then 
-                                out := PastaLean.pyAppend out _DAYNAMES⦋weekday +ₚ (1 : Int)⦌
-                              else
-                                if h_14 : ch = "A" then 
-                                  out := PastaLean.pyAppend out _FULL_DAYNAMES⦋weekday +ₚ (1 : Int)⦌
-                                else
-                                  if h_15 : ch = "b" then 
-                                    out := PastaLean.pyAppend out _MONTHNAMES⦋month⦌
-                                  else
-                                    if h_16 : ch = "B" then 
-                                      out := PastaLean.pyAppend out _FULL_MONTHNAMES⦋month⦌
-                                    else
-                                      if h_17 : ch = "w" then 
-                                        out :=
-                                          PastaLean.pyAppend out (PastaLean.pyStr ((weekday +ₚ (1 : Int)) %ₚ (7 : Int)))
-                                      else
-                                        if h_18 : ch = "u" then 
-                                          out := PastaLean.pyAppend out (PastaLean.pyStr (weekday +ₚ (1 : Int)))
-                                        else
-                                          if h_19 : ch = "%" then 
-                                            out := PastaLean.pyAppend out "%"
-                                          else
-                                            out := PastaLean.pyAppend out ("%" +ₚ ch)
+        out :=
+          PastaLean.pyAppend out
+            (_strftime_token ch year month day hour minute second microsecond weekday yday zstr Zstr)
       let p'_ret_1 := PastaLean.pyStringJoin "" out
       return p'_ret_1)
 
 attribute [simp, taste_ingr] _strftime
 
-def _strftime'rn := fun (fmt : String) ↦ fun (year : Int) ↦ fun (month : Int) ↦ fun (day : Int) ↦
-  fun (hour : Int) ↦ fun (minute : Int) ↦ fun (second : Int) ↦ fun (microsecond : Int) ↦ fun (weekday : Int) ↦
-  fun (yday : Int) ↦
+def _strftime'rn (fmt : String) (year : Int) (month : Int) (day : Int) (hour : Int) (minute : Int) (second : Int)
+    (microsecond : Int) (weekday : Int) (yday : Int) (zstr : String := "") (Zstr : String := "") : String :=
+  _strftime fmt year month day hour minute second microsecond weekday yday zstr Zstr
+
+def _is_space_char (c : String) : Bool := c = " " ∨ c = "\t" ∨ c = "\n" ∨ c = "\r"
+
+def _is_digit_char (c : String) : Bool := "0" ≤ c ∧ c ≤ "9"
+
+def _eq_ci (a b : String) : Bool := PastaLean.pyStringLower a = PastaLean.pyStringLower b
+
+def _take_int (s : String) (i : Int) (minD : Int) (maxD : Int) : Option (Int × Int) :=
+  Id.run
+    (do
+      let n := PastaLean.pyLen s
+      let mut j := i
+      let mut val : Int := (0 : Int)
+      let mut cnt : Int := (0 : Int)
+      while (decide (j < n) && decide (cnt < maxD) && _is_digit_char s⦋j⦌) do
+        val := val *ₚ (10 : Int) +ₚ PastaLean.pyOrd s⦋j⦌ -ₚ (48 : Int)
+        j := j +ₚ (1 : Int)
+        cnt := cnt +ₚ (1 : Int)
+      if h_1 : cnt < minD then return none
+      return some (val, j))
+
+def _skip_space (s : String) (i : Int) : Option Int :=
+  Id.run
+    (do
+      let n := PastaLean.pyLen s
+      if h_1 : i ≥ n then return none
+      if h_2 : ¬_is_space_char s⦋i⦌ then return none
+      let mut j := i +ₚ (1 : Int)
+      while (decide (j < n) && _is_space_char s⦋j⦌) do
+        j := j +ₚ (1 : Int)
+      return some j)
+
+def _match_ci (s : String) (i : Int) (pat : String) : Option Int :=
+  Id.run
+    (do
+      let plen := PastaLean.pyLen pat
+      if h_1 : i +ₚ plen > PastaLean.pyLen s then return none
+      let got := PastaLean.pySlice s (some i) (some (i +ₚ plen)) none
+      if h_2 : ¬_eq_ci got pat then return none
+      return some (i +ₚ plen))
+
+def _match_name (s : String) (i : Int) (names : List String) : Option (Int × Int) :=
+  Id.run
+    (do
+      let mut best : Option (Int × Int) := none
+      let mut bestLen : Int := (0 : Int)
+      let mut idx : Int := (0 : Int)
+      for pat in names do
+        if h_1 : PastaLean.pyTruthy pat then
+          match _match_ci s i pat with
+          | some j =>
+            let len := j -ₚ i
+            if h_2 : len > bestLen then
+              best := some (idx, j)
+              bestLen := len
+          | none => pure ()
+        idx := idx +ₚ (1 : Int)
+      return best)
+
+/-- Expand C-locale `%c`/`%x`/`%X` so the parser only sees primitive directives. -/
+def _expand_locale_fmt (fmt : String) : String :=
   Id.run
     (do
       let mut out : List String := []
       let mut i : Int := (0 : Int)
-      let mut n : Int := PastaLean.pyLen fmt
+      let n := PastaLean.pyLen fmt
       while (i < n) do
         let mut ch : String := fmt⦋i⦌
         i := i +ₚ (1 : Int)
-        if h_1 : ch != "%" || decide (i ≥ n) then 
+        if h_1 : ch ≠ "%" ∨ i ≥ n then
           out := PastaLean.pyAppend out ch
           continue
         ch := fmt⦋i⦌
         i := i +ₚ (1 : Int)
-        if h_2 : ch == "Y" then 
-          out := PastaLean.pyAppend out (_pad'rn year (4 : Int))
+        if h_2 : ch = "c" then
+          out := PastaLean.pyAppend out "%a %b %d %H:%M:%S %Y"
+        else if h_3 : ch = "x" then
+          out := PastaLean.pyAppend out "%m/%d/%y"
+        else if h_4 : ch = "X" then
+          out := PastaLean.pyAppend out "%H:%M:%S"
         else
-          if h_3 : ch == "y" then 
-            out := PastaLean.pyAppend out (_pad'rn (year %ₚ (100 : Int)) (2 : Int))
+          out := PastaLean.pyAppend out ("%" +ₚ ch)
+      return PastaLean.pyStringJoin "" out)
+
+structure StrptimeResult where
+  year : Int := 1900
+  month : Int := 1
+  day : Int := 1
+  hour : Int := 0
+  minute : Int := 0
+  second : Int := 0
+  microsecond : Int := 0
+  /-- UTC offset in microseconds; `none` means naive. -/
+  gmtoff : Option Int := none
+  tzname : String := ""
+  deriving Inhabited, Repr
+
+def _strptime_core (data format : String) : Except String StrptimeResult :=
+  Id.run
+    (do
+      let fmt := _expand_locale_fmt format
+      let nfmt := PastaLean.pyLen fmt
+      let ndata := PastaLean.pyLen data
+      let mut fi : Int := (0 : Int)
+      let mut di : Int := (0 : Int)
+      let mut year : Option Int := none
+      let mut iso_year : Option Int := none
+      let mut month : Int := (1 : Int)
+      let mut day : Int := (1 : Int)
+      let mut hour : Int := (0 : Int)
+      let mut minute : Int := (0 : Int)
+      let mut second : Int := (0 : Int)
+      let mut fraction : Int := (0 : Int)
+      let mut weekday : Option Int := none
+      let mut julian : Option Int := none
+      let mut week_of_year : Option Int := none
+      let mut week_starts_mon : Bool := false
+      let mut iso_week : Option Int := none
+      let mut gmtoff : Option Int := none
+      let mut gmtoff_us : Int := (0 : Int)
+      let mut tzname : String := ""
+      let mut used_hour12 : Bool := false
+      let mut ampm_pm : Option Bool := none
+      let weekday_abbr := ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+      let weekday_full := ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+      let month_abbr := ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+      let month_full :=
+        ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+          "december"]
+      let fail_match : Except String StrptimeResult :=
+        .error s!"time data {PastaLean.PyPrintable.pyReprify data} does not match format {PastaLean.PyPrintable.pyReprify format}"
+      while (fi < nfmt) do
+        let mut ch : String := fmt⦋fi⦌
+        fi := fi +ₚ (1 : Int)
+        if h_ws : _is_space_char ch then
+          match _skip_space data di with
+          | none => return fail_match
+          | some j => di := j
+          continue
+        if h_lit : ch ≠ "%" then
+          match _match_ci data di ch with
+          | none => return fail_match
+          | some j => di := j
+          continue
+        if h_end : fi ≥ nfmt then
+          return .error s!"stray % in format {PastaLean.PyPrintable.pyReprify format}"
+        ch := fmt⦋fi⦌
+        fi := fi +ₚ (1 : Int)
+        if h_pct : ch = "%" then
+          match _match_ci data di "%" with
+          | none => return fail_match
+          | some j => di := j
+          continue
+        if h_Y : ch = "Y" then
+          match _take_int data di (4 : Int) (4 : Int) with
+          | none => return fail_match
+          | some (v, j) => year := some v; di := j
+        else if h_y : ch = "y" then
+          match _take_int data di (2 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            year := some (if v ≤ (68 : Int) then v +ₚ (2000 : Int) else v +ₚ (1900 : Int))
+            di := j
+        else if h_G : ch = "G" then
+          match _take_int data di (4 : Int) (4 : Int) with
+          | none => return fail_match
+          | some (v, j) => iso_year := some v; di := j
+        else if h_m : ch = "m" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_mr : ¬((1 : Int) ≤ v ∧ v ≤ (12 : Int)) then return fail_match
+            month := v
+            di := j
+        else if h_d : ch = "d" then
+          if h_dsp : di < ndata ∧ _is_space_char data⦋di⦌ ∧ di +ₚ (1 : Int) < ndata ∧ _is_digit_char data⦋di +ₚ (1 : Int)⦌ then
+            let v := PastaLean.pyOrd data⦋di +ₚ (1 : Int)⦌ -ₚ (48 : Int)
+            if h_dr : ¬((1 : Int) ≤ v ∧ v ≤ (9 : Int)) then return fail_match
+            day := v
+            di := di +ₚ (2 : Int)
           else
-            if h_4 : ch == "m" then 
-              out := PastaLean.pyAppend out (_pad'rn month (2 : Int))
-            else
-              if h_5 : ch == "d" then 
-                out := PastaLean.pyAppend out (_pad'rn day (2 : Int))
-              else
-                if h_6 : ch == "H" then 
-                  out := PastaLean.pyAppend out (_pad'rn hour (2 : Int))
-                else
-                  if h_7 : ch == "I" then 
-                    let mut h12 : Int := hour %ₚ (12 : Int)
-                    if h_8 : h12 == (0 : Int) then 
-                      h12 := (12 : Int)
-                    out := PastaLean.pyAppend out (_pad'rn h12 (2 : Int))
-                  else
-                    if h_8 : ch == "p" then 
-                      if h_9 : hour < (12 : Int) then 
-                        out := PastaLean.pyAppend out "AM"
-                      else
-                        out := PastaLean.pyAppend out "PM"
-                    else
-                      if h_9 : ch == "M" then 
-                        out := PastaLean.pyAppend out (_pad'rn minute (2 : Int))
-                      else
-                        if h_10 : ch == "S" then 
-                          out := PastaLean.pyAppend out (_pad'rn second (2 : Int))
-                        else
-                          if h_11 : ch == "f" then 
-                            out := PastaLean.pyAppend out (_pad'rn microsecond (6 : Int))
-                          else
-                            if h_12 : ch == "j" then 
-                              out := PastaLean.pyAppend out (_pad'rn yday (3 : Int))
-                            else
-                              if h_13 : ch == "a" then 
-                                out := PastaLean.pyAppend out _DAYNAMES⦋weekday +ₚ (1 : Int)⦌
-                              else
-                                if h_14 : ch == "A" then 
-                                  out := PastaLean.pyAppend out _FULL_DAYNAMES⦋weekday +ₚ (1 : Int)⦌
-                                else
-                                  if h_15 : ch == "b" then 
-                                    out := PastaLean.pyAppend out _MONTHNAMES⦋month⦌
-                                  else
-                                    if h_16 : ch == "B" then 
-                                      out := PastaLean.pyAppend out _FULL_MONTHNAMES⦋month⦌
-                                    else
-                                      if h_17 : ch == "w" then 
-                                        out :=
-                                          PastaLean.pyAppend out (PastaLean.pyStr ((weekday +ₚ (1 : Int)) %ₚ (7 : Int)))
-                                      else
-                                        if h_18 : ch == "u" then 
-                                          out := PastaLean.pyAppend out (PastaLean.pyStr (weekday +ₚ (1 : Int)))
-                                        else
-                                          if h_19 : ch == "%" then 
-                                            out := PastaLean.pyAppend out "%"
-                                          else
-                                            out := PastaLean.pyAppend out ("%" +ₚ ch)
-      let p'_ret_1 := PastaLean.pyStringJoin "" out
-      return p'_ret_1)
+            match _take_int data di (1 : Int) (2 : Int) with
+            | none => return fail_match
+            | some (v, j) =>
+              if h_dr : ¬((1 : Int) ≤ v ∧ v ≤ (31 : Int)) then return fail_match
+              day := v
+              di := j
+        else if h_H : ch = "H" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Hr : ¬((0 : Int) ≤ v ∧ v ≤ (23 : Int)) then return fail_match
+            hour := v
+            used_hour12 := false
+            di := j
+        else if h_I : ch = "I" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Ir : ¬((1 : Int) ≤ v ∧ v ≤ (12 : Int)) then return fail_match
+            hour := v
+            used_hour12 := true
+            di := j
+        else if h_p : ch = "p" then
+          match _match_ci data di "AM" with
+          | some j => ampm_pm := some false; di := j
+          | none =>
+            match _match_ci data di "PM" with
+            | none => return fail_match
+            | some j => ampm_pm := some true; di := j
+        else if h_M : ch = "M" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Mr : ¬((0 : Int) ≤ v ∧ v ≤ (59 : Int)) then return fail_match
+            minute := v
+            di := j
+        else if h_S : ch = "S" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Sr : ¬((0 : Int) ≤ v ∧ v ≤ (61 : Int)) then return fail_match
+            second := v
+            di := j
+        else if h_f : ch = "f" then
+          match _take_int data di (1 : Int) (6 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            let digits := j -ₚ di
+            let mut us := v
+            let mut k : Int := digits
+            while (k < (6 : Int)) do
+              us := us *ₚ (10 : Int)
+              k := k +ₚ (1 : Int)
+            fraction := us
+            di := j
+        else if h_j : ch = "j" then
+          match _take_int data di (1 : Int) (3 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_jr : ¬((1 : Int) ≤ v ∧ v ≤ (366 : Int)) then return fail_match
+            julian := some v
+            di := j
+        else if h_a : ch = "a" then
+          match _match_name data di weekday_abbr with
+          | none => return fail_match
+          | some (v, j) => weekday := some v; di := j
+        else if h_A : ch = "A" then
+          match _match_name data di weekday_full with
+          | none => return fail_match
+          | some (v, j) => weekday := some v; di := j
+        else if h_b : ch = "b" then
+          match _match_name data di month_abbr with
+          | none => return fail_match
+          | some (v, j) => month := v +ₚ (1 : Int); di := j
+        else if h_B : ch = "B" then
+          match _match_name data di month_full with
+          | none => return fail_match
+          | some (v, j) => month := v +ₚ (1 : Int); di := j
+        else if h_w : ch = "w" then
+          match _take_int data di (1 : Int) (1 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_wr : ¬((0 : Int) ≤ v ∧ v ≤ (6 : Int)) then return fail_match
+            weekday := some (if v = (0 : Int) then (6 : Int) else v -ₚ (1 : Int))
+            di := j
+        else if h_u : ch = "u" then
+          match _take_int data di (1 : Int) (1 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_ur : ¬((1 : Int) ≤ v ∧ v ≤ (7 : Int)) then return fail_match
+            weekday := some (v -ₚ (1 : Int))
+            di := j
+        else if h_U : ch = "U" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Ur : ¬((0 : Int) ≤ v ∧ v ≤ (53 : Int)) then return fail_match
+            week_of_year := some v
+            week_starts_mon := false
+            di := j
+        else if h_W : ch = "W" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Wr : ¬((0 : Int) ≤ v ∧ v ≤ (53 : Int)) then return fail_match
+            week_of_year := some v
+            week_starts_mon := true
+            di := j
+        else if h_V : ch = "V" then
+          match _take_int data di (1 : Int) (2 : Int) with
+          | none => return fail_match
+          | some (v, j) =>
+            if h_Vr : ¬((1 : Int) ≤ v ∧ v ≤ (53 : Int)) then return fail_match
+            iso_week := some v
+            di := j
+        else if h_Z : ch = "Z" then
+          match _match_ci data di "UTC" with
+          | some j => tzname := PastaLean.pySlice data (some di) (some j) none; di := j
+          | none =>
+            match _match_ci data di "GMT" with
+            | none => return fail_match
+            | some j => tzname := PastaLean.pySlice data (some di) (some j) none; di := j
+        else if h_z : ch = "z" then
+          if h_zbound : di ≥ ndata then return fail_match
+          else if h_Zulu : data⦋di⦌ = "Z" then
+            gmtoff := some (0 : Int)
+            gmtoff_us := (0 : Int)
+            di := di +ₚ (1 : Int)
+          else
+            if h_zs : data⦋di⦌ ≠ "+" ∧ data⦋di⦌ ≠ "-" then return fail_match
+            let z0 := di
+            let sign : Int := if data⦋di⦌ = "-" then -(1 : Int) else (1 : Int)
+            di := di +ₚ (1 : Int)
+            match _take_int data di (2 : Int) (2 : Int) with
+            | none => return fail_match
+            | some (hh, j1) =>
+              di := j1
+              let mut colon1 := false
+              if h_c1 : di < ndata ∧ data⦋di⦌ = ":" then
+                colon1 := true
+                di := di +ₚ (1 : Int)
+              match _take_int data di (2 : Int) (2 : Int) with
+              | none => return fail_match
+              | some (mm, j2) =>
+                if h_mm : ¬((0 : Int) ≤ mm ∧ mm ≤ (59 : Int)) then return fail_match
+                di := j2
+                let mut ss : Int := (0 : Int)
+                let mut us : Int := (0 : Int)
+                if h_more : di < ndata ∧ (_is_digit_char data⦋di⦌ ∨ data⦋di⦌ = ":") then
+                  if h_c2 : data⦋di⦌ = ":" then
+                    if h_inc : ¬colon1 then
+                      return .error s!"Inconsistent use of : in {PastaLean.pySlice data (some z0) none none}"
+                    di := di +ₚ (1 : Int)
+                  else if h_need : colon1 then
+                    return .error s!"Inconsistent use of : in {PastaLean.pySlice data (some z0) none none}"
+                  match _take_int data di (2 : Int) (2 : Int) with
+                  | none => return fail_match
+                  | some (sv, j3) =>
+                    ss := sv
+                    di := j3
+                    if h_dot : di < ndata ∧ data⦋di⦌ = "." then
+                      let dotAt := di +ₚ (1 : Int)
+                      di := dotAt
+                      match _take_int data di (1 : Int) (6 : Int) with
+                      | none => return fail_match
+                      | some (fv, j4) =>
+                        let digits := j4 -ₚ di
+                        let mut frac := fv
+                        let mut k : Int := digits
+                        while (k < (6 : Int)) do
+                          frac := frac *ₚ (10 : Int)
+                          k := k +ₚ (1 : Int)
+                        us := frac
+                        di := j4
+                gmtoff := some (sign *ₚ (hh *ₚ (3600 : Int) +ₚ mm *ₚ (60 : Int) +ₚ ss))
+                gmtoff_us := sign *ₚ us
+        else
+          return .error s!"'{ch}' is a bad directive in format {PastaLean.PyPrintable.pyReprify format}"
+      if h_rest : di ≠ ndata then
+        return .error s!"unconverted data remains: {PastaLean.pySlice data (some di) none none}"
+      if h_h12 : used_hour12 then
+        match ampm_pm with
+        | some true => if hour ≠ (12 : Int) then hour := hour +ₚ (12 : Int)
+        | _ => if hour = (12 : Int) then hour := (0 : Int)
+      if h_iso1 : iso_year.isSome then
+        if h_jiso : julian.isSome then
+          return .error "Day of the year directive '%j' is not compatible with ISO year directive '%G'. Use '%Y' instead."
+        if h_iso_need : iso_week.isNone ∨ weekday.isNone then
+          return .error "ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday directive ('%A', '%a', '%w', or '%u')."
+      else if h_iso2 : iso_week.isSome then
+        if h_iso3 : year.isNone ∨ weekday.isNone then
+          return .error "ISO week directive '%V' must be used with the ISO year directive '%G' and a weekday directive ('%A', '%a', '%w', or '%u')."
+        else
+          return .error "ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead."
+      let mut y : Int := year.getD (1900 : Int)
+      let mut mo := month
+      let mut da := day
+      if h_week : julian.isNone ∧ weekday.isSome then
+        if let some woy := week_of_year then
+          if let some wd := weekday then
+            julian := some (_julian_from_U_or_W y woy wd week_starts_mon)
+        else if let some iy := iso_year then
+          if let some iw := iso_week then
+            if let some wd := weekday then
+              match _isoweek_to_gregorian iy iw (wd +ₚ (1 : Int)) with
+              | .error msg => return .error msg
+              | .ok ymd =>
+                y := Prod.fst ymd
+                mo := Prod.fst (Prod.snd ymd)
+                da := Prod.snd (Prod.snd ymd)
+        if let some jneg := julian then
+          if h_jneg : jneg ≤ (0 : Int) then
+            y := y -ₚ (1 : Int)
+            let yday := if PastaLean.pyTruthy (_is_leap y) then (366 : Int) else (365 : Int)
+            julian := some (jneg +ₚ yday)
+      if let some jday := julian then
+        let ymd := _ord2ymd (_ymd2ord y (1 : Int) (1 : Int) +ₚ jday -ₚ (1 : Int))
+        y := Prod.fst ymd
+        mo := Prod.fst (Prod.snd ymd)
+        da := Prod.snd (Prod.snd ymd)
+      let off : Option Int :=
+        match gmtoff with
+        | none => none
+        | some sec => some (sec *ₚ (1000000 : Int) +ₚ gmtoff_us)
+      return .ok
+        { year := y, month := mo, day := da, hour := hour, minute := minute, second := second, microsecond := fraction,
+          gmtoff := off, tzname := tzname })
+
+def _strptime (data format : String) : PastaLean.ProofMode.PyProofM StrptimeResult := do
+  match _strptime_core data format with
+  | .ok r => return r
+  | .error msg => throw (PastaLean.PyException.Raise "ValueError" msg)
+
+def _strptime'rn (data format : String) : PastaLean.PyExcept StrptimeResult := do
+  match _strptime_core data format with
+  | .ok r => return r
+  | .error msg => throw (PastaLean.PyException.Raise "ValueError" msg)
 
 end Libraries.datetime

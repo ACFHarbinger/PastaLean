@@ -17,6 +17,8 @@ from math import *
 
 def findMin(nums: List[int]) -> int:
     Requires(len(nums) > 0)
+    # nums is a rotation of a non-decreasing array (LeetCode: sorted then rotated 1..n times).
+    Requires(any(nums[k:] + nums[:k] == sorted(nums) for k in range(len(nums))))
     Ensures(Result() == min(nums))
     left, right = (0, len(nums) - 1)
     while left < right:

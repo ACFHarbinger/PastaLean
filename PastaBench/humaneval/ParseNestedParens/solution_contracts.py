@@ -29,6 +29,13 @@ def parse_nested_parens(paren_string: str) -> List[int]:
     [2, 3, 1, 3]
     """
     Requires(all(c == '(' or c == ')' or c == ' ' for c in paren_string))
+    # Each non-empty group is a nested parentheses string: never more closes than opens,
+    # and it finishes balanced (so the deepest level is at least 1).
+    Requires(all(
+        g.count("(") == g.count(")")
+        and all(g[:k].count("(") >= g[:k].count(")") for k in range(len(g) + 1))
+        for g in paren_string.split(" ") if g != ""
+    ))
     # One entry per non-empty space-separated group, in order.
     Ensures(len(Result()) == len([g for g in paren_string.split(" ") if g != ""]))
     # Every group opens at least once, so its deepest level is at least 1.

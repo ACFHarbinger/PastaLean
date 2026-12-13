@@ -103,6 +103,45 @@ def date.isoweekday := fun (self : date) ↦
 
 attribute [simp, taste_ingr] date.isoweekday
 
+/-- CPython's `datetime.IsoCalendarDate`: a 3-int named tuple `(year, week, weekday)`. -/
+structure IsoCalendarDate where
+  year : Int
+  week : Int
+  weekday : Int
+  deriving Inhabited, Repr, BEq
+
+instance : PastaLean.PyTruthy IsoCalendarDate where truthy _ := true
+
+instance : PastaLean.PyBool IsoCalendarDate where pyBool _ := true
+
+instance : PastaLean.PyTyped IsoCalendarDate where pyTypeOf _ := TypeInfer.PyType.cls "IsoCalendarDate"
+
+instance : PastaLean.PyIterable IsoCalendarDate Int where
+  toPyList ic := [ic.year, ic.week, ic.weekday]
+
+instance : PastaLean.PyGetItem IsoCalendarDate Int Int where
+  getItem ic i := PastaLean.pyListGetItem [ic.year, ic.week, ic.weekday] i
+
+instance : PastaLean.PyPrintable IsoCalendarDate where
+  pyStringify ic := s!"datetime.IsoCalendarDate(year={ic.year}, week={ic.week}, weekday={ic.weekday})"
+  pyReprify ic := s!"datetime.IsoCalendarDate(year={ic.year}, week={ic.week}, weekday={ic.weekday})"
+
+def date.isocalendar := fun (self : date) ↦
+  let p := _isocalendar_parts self._year self._month self._day
+  IsoCalendarDate.mk (Prod.fst p) (Prod.fst (Prod.snd p)) (Prod.snd (Prod.snd p))
+
+attribute [simp, taste_ingr] date.isocalendar
+
+def date.fromisocalendar (year : Int) (week : Int) (day : Int) : PastaLean.ProofMode.PyProofM date := do
+  match _isoweek_to_gregorian year week day with
+  | .error msg => throw (PastaLean.PyException.Raise "ValueError" msg)
+  | .ok ymd => date.new (Prod.fst ymd) (Prod.fst (Prod.snd ymd)) (Prod.snd (Prod.snd ymd))
+
+def date.fromtimestamp (t : Float) : PastaLean.ProofMode.PyProofM date := do
+  let p := _split_timestamp t
+  let local_us := unixEpochUs +ₚ Prod.fst p *ₚ (1000000 : Int) +ₚ Prod.snd p +ₚ localOffsetUs
+  date.fromordinal (PastaLean.pyFloorDiv local_us (86400000000 : Int))
+
 def date.isoformat := fun (self : date) ↦
   _pad self._year (4 : Int) +ₚ "-" +ₚ _pad self._month (2 : Int) +ₚ "-" +ₚ _pad self._day (2 : Int)
 
@@ -288,6 +327,22 @@ def date'rn.weekday := fun (self : date'rn) ↦ (self.toordinal +ₚ (6 : Int)) 
 
 def date'rn.isoweekday := fun (self : date'rn) ↦
   if PastaLean.pyTruthy (self.toordinal %ₚ (7 : Int)) then self.toordinal %ₚ (7 : Int) else (7 : Int)
+
+def IsoCalendarDate'rn := IsoCalendarDate
+
+def date'rn.isocalendar := fun (self : date'rn) ↦
+  let p := _isocalendar_parts self._year self._month self._day
+  IsoCalendarDate.mk (Prod.fst p) (Prod.fst (Prod.snd p)) (Prod.snd (Prod.snd p))
+
+def date'rn.fromisocalendar (year : Int) (week : Int) (day : Int) : PastaLean.PyExcept date'rn := do
+  match _isoweek_to_gregorian year week day with
+  | .error msg => throw (PastaLean.PyException.Raise "ValueError" msg)
+  | .ok ymd => date'rn.new (Prod.fst ymd) (Prod.fst (Prod.snd ymd)) (Prod.snd (Prod.snd ymd))
+
+def date'rn.fromtimestamp (t : Float) : PastaLean.PyExcept date'rn := do
+  let p := _split_timestamp t
+  let local_us := unixEpochUs +ₚ Prod.fst p *ₚ (1000000 : Int) +ₚ Prod.snd p +ₚ ((← _now_local_us'rn) -ₚ (← _now_utc_us'rn))
+  date'rn.fromordinal (PastaLean.pyFloorDiv local_us (86400000000 : Int))
 
 def date'rn.isoformat := fun (self : date'rn) ↦
   _pad'rn self._year (4 : Int) +ₚ "-" +ₚ _pad'rn self._month (2 : Int) +ₚ "-" +ₚ _pad'rn self._day (2 : Int)

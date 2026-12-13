@@ -425,4 +425,8 @@ theorem luInv_mul (hA : A.det ≠ 0) : A * luInv rule A = 1 := by
     simp [Matrix.mulVec_apply_eq_sum, luInv]
   rw [hsum, luSolve_mulVec rule A _ hA, Matrix.one_apply]
 
+/-- Left inverse: `inv * A = I`. Square matrices over a field. -/
+theorem luInv_mul_left (hA : A.det ≠ 0) : luInv rule A * A = 1 :=
+  mul_eq_one_comm.mp (luInv_mul rule A hA)
+
 end Libraries.scipy.LU
