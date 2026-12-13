@@ -414,4 +414,38 @@ def reassign_type_change_still_ok'rn :=
   let m'v1 := (PastaLean.pyInt m : Int)
   m'v1 ^ₚ (2 : Int)
 
+def tuple_unpack_slice_then_int := fun (date : String) ↦
+  -- ValidDate shape: unpack string slices, then rebind two of them through `int`. SSA must version
+  -- `m`/`d` so `.isdigit()` sees `str` and the later arithmetic sees `int` (not a joined `PyAny`).
+  let m := (PastaLean.pySlice date none (some (2 : Int)) none : String)
+  let d := (PastaLean.pySlice date (some (3 : Int)) (some (5 : Int)) none : String)
+  let y := (PastaLean.pySlice date (some (6 : Int)) none none : String)
+  if
+      (¬PastaLean.pyTruthy (PastaLean.pyIsDecimal m) = true ∨ ¬PastaLean.pyTruthy (PastaLean.pyIsDecimal d) = true) ∨
+        ¬PastaLean.pyTruthy (PastaLean.pyIsDecimal y) = true then
+    (0 : Int)
+  else
+    let p'_unpack_pair_1 := (PastaLean.pyInt m, PastaLean.pyInt d)
+    let m'v1 := Prod.fst p'_unpack_pair_1
+    let d'v2 := Prod.snd p'_unpack_pair_1
+    m'v1 +ₚ d'v2 +ₚ PastaLean.pyLen y
+
+attribute [simp, taste_ingr] tuple_unpack_slice_then_int
+
+def tuple_unpack_slice_then_int'rn := fun (date : String) ↦
+  -- ValidDate shape: unpack string slices, then rebind two of them through `int`. SSA must version
+  -- `m`/`d` so `.isdigit()` sees `str` and the later arithmetic sees `int` (not a joined `PyAny`).
+  let m := (PastaLean.pySlice date none (some (2 : Int)) none : String)
+  let d := (PastaLean.pySlice date (some (3 : Int)) (some (5 : Int)) none : String)
+  let y := (PastaLean.pySlice date (some (6 : Int)) none none : String)
+  if
+      !PastaLean.pyTruthy (PastaLean.pyIsDecimal m) || !PastaLean.pyTruthy (PastaLean.pyIsDecimal d) ||
+        !PastaLean.pyTruthy (PastaLean.pyIsDecimal y) then
+    (0 : Int)
+  else
+    let p'_unpack_pair_1 := (PastaLean.pyInt m, PastaLean.pyInt d)
+    let m'v1 := Prod.fst p'_unpack_pair_1
+    let d'v2 := Prod.snd p'_unpack_pair_1
+    m'v1 +ₚ d'v2 +ₚ PastaLean.pyLen y
+
 end PastaLean.User.Root

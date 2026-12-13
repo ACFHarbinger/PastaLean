@@ -17,6 +17,8 @@ from math import *
 
 def findPeakElement(nums: List[int]) -> int:
     Requires(len(nums) > 0)
+    # LeetCode: nums[i] != nums[i + 1] for all valid i (no plateaus).
+    Requires(all(nums[i] != nums[i + 1] for i in range(len(nums) - 1)))
     Ensures(0 <= Result() < len(nums))
     Ensures((Result() == 0 or nums[Result()] > nums[Result() - 1]) and
             (Result() == len(nums) - 1 or nums[Result()] > nums[Result() + 1]))

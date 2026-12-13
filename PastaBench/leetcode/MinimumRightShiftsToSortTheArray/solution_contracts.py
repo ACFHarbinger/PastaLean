@@ -17,6 +17,8 @@ from math import *
 
 def minimumRightShifts(nums: List[int]) -> int:
     Requires(len(nums) > 0)
+    Requires(all(v >= 1 for v in nums))
+    Requires(len(set(nums)) == len(nums))
     n = len(nums)
     Ensures(
         Result() == -1 or
@@ -44,4 +46,5 @@ def minimumRightShifts(nums: List[int]) -> int:
         Invariant(all(nums[j - 1] < nums[j] and nums[j] < nums[0] for j in range(i + 1, k)))
         Decreases(n - k)
         k += 1
-    return -1 if k < n else n - i
+    # After a drop, the suffix must wrap strictly below nums[0] (not just be increasing).
+    return -1 if k < n or (i < n and nums[-1] >= nums[0]) else n - i

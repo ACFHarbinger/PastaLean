@@ -18,16 +18,17 @@ from contracts import *
 
 
 def mirrorReflection(p: int, q: int) -> int:
-    Requires(p > 0)
-    Requires(q > 0)
-    # The result follows the rule:
-    # if (p/g)%2==1 and (q/g)%2==1 then 1,
-    # elif (p/g)%2==1 then 0,
-    # else 2.
+    # 1 <= q <= p <= 1000; the room is a square of side p and the first hit is at height q.
+    Requires(1 <= q)
+    Requires(q <= p)
+    # Unfolding the room: reduce by gcd, then the receptor is 1 when both reduced sides are odd,
+    # 0 when the reduced width is odd (and height even), else 2.
     Ensures(
-        (p == 1 and q == 1 and Result() == 1)
-        or (p == 1 and q != 1 and Result() == 0)
-        or (p != 1 and Result() == 2)
+        Result() == (
+            1 if (p // gcd(p, q)) % 2 == 1 and (q // gcd(p, q)) % 2 == 1
+            else 0 if (p // gcd(p, q)) % 2 == 1
+            else 2
+        )
     )
     g = gcd(p, q)
     Assert(g > 0)
