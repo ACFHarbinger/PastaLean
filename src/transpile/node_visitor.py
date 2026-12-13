@@ -616,13 +616,17 @@ class ASTToJsonLeanVisitorBase:
         }
     def visit_Call(self, node):
         """Translates ast.Call (e.g., function calls) to a JSON IR node."""
-        # `**expr` has `keyword.arg is None`. A dict key of None becomes the JSON key "null",
-        # so the spread was lowered as a keyword argument named null.
-        if any(kw.arg is None for kw in node.keywords):
-            raise NotImplementedError("keyword argument unpacking (**expr) is not supported")
+        # `**expr` has `keyword.arg is None`. Carry those as `kw_unpacks` so a `**kwargs`
+        # parameter can absorb them; a dict key of None would otherwise become JSON "null".
         func_json = self.visit(node.func)
         args_json = [self.visit(arg) for arg in node.args]
-        keywords_json = {kw.arg: self.visit(kw.value) for kw in node.keywords}
+        keywords_json = {}
+        kw_unpacks = []
+        for kw in node.keywords:
+            if kw.arg is None:
+                kw_unpacks.append(self.visit(kw.value))
+            else:
+                keywords_json[kw.arg] = self.visit(kw.value)
         # LeetCode idiom: a solution method extracted as a bare top-level function still calls itself
         # (or a sibling) through `Solution().method(...)`, but there is no `Solution` class here. Unwrap
         # `Solution().method(args)` to a direct `method(args)` call.
@@ -634,7 +638,7 @@ class ASTToJsonLeanVisitorBase:
             and not recv.get("args")
         ):
             func_json = {"node_type": "Name", "id": func_json["attr"]}
-        if func_json.get("node_type") == "Name" and func_json.get("id") == "range":
+        if func_json.get("node_type") == "Name" and func_json.get("id") == "range" and not kw_unpacks:
             return {
                 "node_type": "Range",
                 "func": func_json,
@@ -650,6 +654,7 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") not in self.shadowed_builtins
             and len(args_json) >= 2
             and not keywords_json
+            and not kw_unpacks
         ):
             args_json = [{"node_type": "List", "elts": args_json}]
         # `set()` with no arguments is the empty set; lower it to an empty set literal so the
@@ -659,6 +664,7 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") == "set"
             and not args_json
             and not keywords_json
+            and not kw_unpacks
         ):
             return {"node_type": "Set", "elts": []}
         # `list()` / `tuple()` with no arguments is the empty list; `list(x)`/`tuple(x)` stay
@@ -668,6 +674,7 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") in {"list", "tuple"}
             and not args_json
             and not keywords_json
+            and not kw_unpacks
         ):
             return {"node_type": "List", "elts": []}
         # `dict()` with no arguments is the empty dict.
@@ -676,14 +683,18 @@ class ASTToJsonLeanVisitorBase:
             and func_json.get("id") == "dict"
             and not args_json
             and not keywords_json
+            and not kw_unpacks
         ):
             return {"node_type": "Dict", "entries": []}
-        return {
+        out = {
             "node_type": "Call",
             "func": func_json,
             "args": args_json,
             "keywords": keywords_json
         }
+        if kw_unpacks:
+            out["kw_unpacks"] = kw_unpacks
+        return out
     
     def visit_Attribute(self, node):
         """Translates ast.Attribute (e.g., object.attribute) to a JSON IR node."""

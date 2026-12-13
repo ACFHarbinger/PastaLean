@@ -253,6 +253,36 @@ def stampParams (env : Env) (fn : Json) : Json :=
       | _ => fn
   | _ => fn
 
+/-- Stamp `_ty` on `*args` / `**kwargs` from the inferred env (`sum(nums)` ⇒ `list[int]`).
+`stampParams` only walks `args.args`. -/
+def stampStarParams (env : Env) (fn : Json) : Json := Id.run do
+  let .ok args0 := fn.getObjVal? "args" | return fn
+  let mut args := args0
+  for field in #["vararg", "kwarg"] do
+    match getField args field with
+    | some v =>
+        if !v.isNull && (getField v "_ty").isNone then
+          if let some name := (v.getObjValAs? String "arg").toOption then
+            match env.get? name with
+            | some t =>
+                if t.isKnown then
+                  if let some ann := toAnnotation? t then
+                    args := args.setObjVal! field (v.setObjVal! "_ty" ann)
+            | none => pure ()
+    | none => pure ()
+  match args.getObjValAs? (Array Json) "kwonlyargs" with
+  | .ok arr =>
+      let arr := arr.map fun arg =>
+        if (getField arg "_ty").isSome then arg
+        else if (getField arg "annotation").any (fun a => !a.isNull) then arg
+        else match (arg.getObjValAs? String "arg").toOption.bind env.get? with
+          | some t =>
+              if t.isKnown then (toAnnotation? t).map (arg.setObjVal! "_ty") |>.getD arg else arg
+          | none => arg
+      args := args.setObjVal! "kwonlyargs" (Json.arr arr)
+  | _ => pure ()
+  return fn.setObjVal! "args" args
+
 /-- Benchmark-only: mark each param called as `name(...)` in the body with `_bench_ty := Callable`,
 so the TypeInfer eval harness scores callback params as `callable`. Uses `_bench_ty` (not `_ty`) —
 a callable of unknown signature as a real ascription would inject metavariables into codegen. -/
@@ -1374,7 +1404,7 @@ partial def stampFunction (sigs : Sigs) (outer hints : Env) (fn : Json) : Json :
       rt := rt'
       sgn := sgn.insert nm rt'
     return match rt with | .unknown => sg | t => sg.insert nm t) sigs
-  let fn := stampNoneDefaultOptional (stampCallableParams (stampParams env fn))
+  let fn := stampNoneDefaultOptional (stampCallableParams (stampStarParams env (stampParams env fn)))
   let fn := match fn.getObjValAs? String "name" with
     | .ok name =>
         -- The return type from its annotation if it has one (a union like `int | str` reads as

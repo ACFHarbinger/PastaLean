@@ -8,11 +8,6 @@ The transpiler **accepts** these and emits Lean, but the Lean **fails to compile
 NOT caught by the best-effort fallback (which only degrades node-level / backend-level *transpile*
 failures, not compile failures). These should either be supported or made to degrade.
 
-- [ ] **`try`/`except` whose body `return`s a value** — `try: return int(s) except: return -1` →
-      `pure a✝ : PUnit` vs `ℤ`. The exception-monad lowering mishandles a `return` inside the
-      `try`. (Plain `raise` works; `try`/`except` without a return-in-body presumably works.)
-- [ ] **`*args` / `**kwargs` (variadic params)** — `def f(*nums, **opts)` then `sum(nums)` →
-      `Unknown identifier nums`. Variadic parameters are parsed but never bound.
 - [ ] **Complex numbers** — `complex(x, y)`, `.real`, `.imag` → `Unknown identifier complex`.
 
 ## B. Detected-unsupported (already degrade cleanly to `pyUnsupported` placeholders)
@@ -32,6 +27,14 @@ Listed here as eventual real-support targets.
 (`match` statements already work — not a gap.)
 
 ## Done
+- [x] **`try`/`except` whose body `return`s a value** — a try whose every statement is `return`/
+      `raise` is nested as `tryExceptTerm` so those `return`s are `pure` of the inner `do`
+      (`Exceptions.lean`). A try that does work and then returns still splices `try`/`catch` as
+      doElems (mvcgen/`ExceptT`). Mixed return/fallthrough is unchanged.
+- [x] **`*args` / `**kwargs`** — bound as `List` / `Std.HashMap String _` (`functionArgInfos`);
+      calls packed in `packVariadicCalls` (`PyGens/Transform/Variadic.lean`). `f(*xs)` and `f(**d)`
+      are absorbed when they target those parameters. `*xs` that would fill positional params is
+      left unpacked (runtime splat into `a, *rest`).
 - [x] **walrus `:=` (`NamedExpr`)** — hoisted when the expression runs once unconditionally;
       `and`/`or` tests, `while (x := e)`, `if`-expression branches, and comprehensions unfold so
       the assignment runs at its real (short-circuit / per-iteration) position

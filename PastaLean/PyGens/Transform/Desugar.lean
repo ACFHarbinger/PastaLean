@@ -1,4 +1,5 @@
 import PastaLean.PyGens.Core.Utils
+import PastaLean.PyGens.Transform.Variadic
 
 open Lean Meta Elab Term Qq Std
 
@@ -1502,6 +1503,6 @@ def desugarAst (json : Json) : Except String Json := do
     let json ← rewriteStatementLists hoistConditionalMutator json
     let json ← rewriteStatementLists hoistMutatingCalls json
     threadModuleGlobals json
-  return (← pass.run 0).1
+  return packVariadicCalls (← pass.run 0).1
 
 end PastaLean

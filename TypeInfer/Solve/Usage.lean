@@ -9,14 +9,20 @@ open Lean
 partial def flatStmts (stmts : List Json) : List Json :=
   stmts.foldl (fun acc s => acc ++ [s] ++ (childBlocks s).flatMap flatStmts) []
 
+/-- All parameter nodes of a `def`/`lambda`, in Python order: positional-only, positional,
+`*args`, keyword-only, `**kwargs`. -/
+def allArgNodes (fn : Json) : Array Json :=
+  let a := (getField fn "args").getD .null
+  let grp (k : String) : Array Json := (a.getObjValAs? (Array Json) k).toOption.getD #[]
+  let star (k : String) : Array Json :=
+    match getField a k with
+    | some v => if v.isNull then #[] else #[v]
+    | none => #[]
+  grp "posonlyargs" ++ grp "args" ++ star "vararg" ++ grp "kwonlyargs" ++ star "kwarg"
+
 /-- The declared parameter names of `fn`, in order. -/
-def paramNames (fn : Json) : Array String := Id.run do
-  let mut names := #[]
-  let .ok args := fn.getObjVal? "args" | return names
-  let .ok argsArr := args.getObjValAs? (Array Json) "args" | return names
-  for arg in argsArr do
-    if let .ok name := arg.getObjValAs? String "arg" then names := names.push name
-  return names
+def paramNames (fn : Json) : Array String :=
+  (allArgNodes fn).filterMap fun arg => (arg.getObjValAs? String "arg").toOption
 
 /-- A `None` literal (`Constant` whose value is JSON null). -/
 def isNoneConst (j : Json) : Bool :=
@@ -81,8 +87,7 @@ param the body tests against `None` is widened to `Optional` (see `nameIsNoneTes
 def paramSeed (fn : Json) : Env := Id.run do
   let mut env : Env := {}
   let body := Json.arr (fn.getObjValAs? (Array Json) "body" |>.toOption.getD #[])
-  let .ok args := fn.getObjVal? "args" | return env
-  let .ok argsArr := args.getObjValAs? (Array Json) "args" | return env
+  let argsArr := allArgNodes fn
   for arg in argsArr do
     if let .ok name := arg.getObjValAs? String "arg" then
       match getField arg "annotation" with
