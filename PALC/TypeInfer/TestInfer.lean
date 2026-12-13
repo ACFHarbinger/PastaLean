@@ -53,6 +53,9 @@ private def envOf (kvs : List (String × PyType)) : Env :=
 #guard typeOfExpr {} (envOf [("d", .dict .str .int)]) (call (attr (name "d") "get") [const (.str "k")]) == PyType.opt .int
 #guard typeOfExpr {} (envOf [("d", .dict .str .int)]) (call (attr (name "d") "get") [const (.str "k"), const (.num 0)]) == PyType.int
 #guard typeOfExpr {} (envOf [("d", .dict .str .int)]) (call (attr (name "d") "items") []) == .list (.tuple [.str, .int])
+-- `zip` of float lists is `list[tuple[float, float]]` (not unknown / not a rational pair).
+#guard typeOfExpr {} (envOf [("xs", .list .float), ("ys", .list .float)])
+  (call (name "zip") [name "xs", name "ys"]) == .list (.tuple [.float, .float])
 
 /-! ### `applyStmt` — how a statement updates the environment -/
 

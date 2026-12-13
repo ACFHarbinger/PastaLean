@@ -31,10 +31,12 @@ def test_section_b_names_only_missing_shims_as_unsupported():
         assert f"`{name}`" in section
 
 
-def test_name_collision_is_scoped_to_modules_without_main():
+def test_name_collision_uses_shared_user_root():
     text = DOC.read_text(encoding="utf-8")
-    assert "when the module has no `main`" in text
-    assert "namespace «_PyProgram»" in text
+    assert "namespace PastaLean.User.Root" in text
+    assert "namespace «_PyProgram»" not in text
+    open_a = text.split("## B.", 1)[0]
+    assert "when the module has no `main`" not in open_a
 
 
 def main() -> int:
