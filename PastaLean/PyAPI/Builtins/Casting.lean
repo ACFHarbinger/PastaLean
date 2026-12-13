@@ -9,8 +9,7 @@ namespace PastaLean
 /--
 Typeclass for Python-style `int(...)` coercions used by translated code.
 
-This intentionally keeps the current CP-oriented behavior forgiving: invalid strings
-become `0` instead of raising, so `int(input())` stays simple in the current subset.
+A malformed string is a `ValueError`, matching CPython (and so refute's runnable twin).
 -/
 class PyIntCast (α : Type) where
   pyInt : α → Int
@@ -63,33 +62,57 @@ instance : PyIntCast String where
 instance : PyIntCast Float where
   pyInt := pyFloatToInt
 
-/-- Python `int(s, base)`: parse the string `s` as an integer in `base` (2–36), with an optional
-sign and the usual `0x`/`0b`/`0o` prefix for base 16/2/8. Malformed input yields `0`. -/
-def pyIntBase (s : String) (base : Int) : Int := Id.run do
-  let b := base.toNat
-  if b < 2 then return 0
-  let mut chars := s.trimAscii.toString.toList
-  let mut neg := false
-  match chars with
-  | '-' :: rest => neg := true; chars := rest
-  | '+' :: rest => chars := rest
-  | _ => pure ()
-  match b, chars with
-  | 16, '0' :: c :: rest => if c == 'x' || c == 'X' then chars := rest
-  | 2,  '0' :: c :: rest => if c == 'b' || c == 'B' then chars := rest
-  | 8,  '0' :: c :: rest => if c == 'o' || c == 'O' then chars := rest
-  | _, _ => pure ()
-  if chars.isEmpty then return 0
-  let digit? (c : Char) : Option Nat :=
+/-- Digit value in `base` (2–36), or `none`. -/
+private def pyIntDigit? (c : Char) (base : Nat) : Option Nat :=
+  let d :=
     if c.isDigit then some (c.toNat - '0'.toNat)
     else if c.isAlpha then some (c.toLower.toNat - 'a'.toNat + 10)
     else none
+  match d with
+  | some n => if n < base then some n else none
+  | none => none
+
+/-- Parse `s` as an integer in `base` (0 or 2–36): whitespace, an optional sign, an optional
+`0x`/`0o`/`0b` prefix when the base allows it, and `_` digit separators. `none` when malformed. -/
+def pyParseIntBase? (s : String) (base : Int) : Option Int := Id.run do
+  let t := s.trimAscii.toString
+  if t.isEmpty then return none
+  let (neg, rest0) := match t.front with
+    | '-' => (true, (t.drop 1).toString)
+    | '+' => (false, (t.drop 1).toString)
+    | _ => (false, t)
+  if rest0.isEmpty then return none
+  let radixPref : Option Nat :=
+    if rest0.startsWith "0x" || rest0.startsWith "0X" then some 16
+    else if rest0.startsWith "0o" || rest0.startsWith "0O" then some 8
+    else if rest0.startsWith "0b" || rest0.startsWith "0B" then some 2
+    else none
+  let (b, rest) :=
+    match radixPref with
+    | some p =>
+        if base == 0 || base == (p : Int) then (p, (rest0.drop 2).toString)
+        else (base.toNat, rest0)
+    | none => (if base == 0 then 10 else base.toNat, rest0)
+  if b < 2 || b > 36 then return none
+  if rest.startsWith "_" || rest.endsWith "_" || (rest.splitOn "__").length != 1 then return none
+  let digits := rest.replace "_" ""
+  if digits.isEmpty then return none
   let mut acc : Nat := 0
-  for c in chars do
-    match digit? c with
-    | some d => if d < b then acc := acc * b + d else return 0
-    | none => return 0
-  return if neg then -(acc : Int) else (acc : Int)
+  for c in digits.toList do
+    match pyIntDigit? c b with
+    | some d => acc := acc * b + d
+    | none => return none
+  return some (if neg then -(acc : Int) else (acc : Int))
+
+/-- Python `int(s, base)`: parse the string `s` as an integer in `base` (0 or 2–36), with an optional
+sign and the usual `0x`/`0b`/`0o` prefix for base 16/2/8. Malformed input or a bad base is a
+`ValueError`. -/
+def pyIntBase (s : String) (base : Int) : Int :=
+  if base != 0 && (base < 2 || base > 36) then
+    pyPanic "ValueError: int() base must be >= 2 and <= 36, or 0"
+  else match pyParseIntBase? s base with
+    | some n => n
+    | none => pyPanic s!"ValueError: invalid literal for int() with base {base}: {pyReprString s}"
 
 /--
 Python-style `str(...)` coercion.
@@ -129,9 +152,8 @@ instance : Coe Bool Rat   := ⟨fun b => if b then 1 else 0⟩
 /--
 Typeclass for Python-style `float(...)` coercions.
 
-Numeric inputs convert directly. Strings recognise the `inf`/`-inf`/`nan` sentinels
-(common in competitive programming as comparison bounds); other strings currently fall back
-to `0.0` since the runtime has no general float parser yet.
+Numeric inputs convert directly. Strings parse Python's decimal / `inf` / `nan` syntax;
+anything else is a `ValueError`.
 -/
 class PyFloatCast (α : Type) where
   pyFloat : α → Float
@@ -150,44 +172,6 @@ instance : PyFloatCast Bool where
   pyFloat | true => 1.0 | false => 0.0
 -- `float(q)` on a rational (`float(float('inf'))`, or a run twin whose value stayed `ℚ`): its `Float`.
 instance : PyFloatCast Rat where pyFloat x := ratToFloatRound x
-/-- `10.0 ^ n` built by repeated multiplication (avoids `Nat` overflow for the exponent). -/
-private def tenPowNat : Nat → Float
-  | 0 => 1.0
-  | n + 1 => 10.0 * tenPowNat n
-
-/--
-Parse a Python-style decimal float literal: optional sign, integer and/or fractional part,
-and an optional `e`/`E` exponent (e.g. `"2.75"`, `"-.5"`, `"1.5e-3"`). Anything unparseable
-in a part contributes `0`, matching the forgiving `int(...)` cast above.
--/
-private def parseFloatString (s : String) : Float :=
-  let t := s.trimAscii.toString
-  if t == "inf" || t == "+inf" || t == "Infinity" then (1.0 : Float) / 0.0
-  else if t == "-inf" || t == "-Infinity" then (-1.0 : Float) / 0.0
-  else if t == "nan" then (0.0 : Float) / 0.0
-  else
-    let (neg, body) :=
-      if t.startsWith "-" then (true, (t.drop 1).toString)
-      else if t.startsWith "+" then (false, (t.drop 1).toString)
-      else (false, t)
-    -- normalise the exponent marker so the split below catches both `e` and `E`
-    let lower := body.map (fun c => if c == 'E' then 'e' else c)
-    let (mant, exp) :=
-      match lower.splitOn "e" with
-      | [m] => (m, (0 : Int))
-      | [m, e] => (m, ((if e.startsWith "+" then (e.drop 1).toString else e).toInt?).getD 0)
-      | _ => (lower, 0)
-    let (ip, fp) :=
-      match mant.splitOn "." with
-      | [i] => (i, "")
-      | [i, f] => (i, f)
-      | _ => (mant, "")
-    let intVal : Nat := ip.toNat?.getD 0
-    let fracVal : Nat := fp.toNat?.getD 0
-    let base := Float.ofNat intVal + Float.ofNat fracVal / tenPowNat fp.length
-    let scale := if exp ≥ 0 then tenPowNat exp.toNat else 1.0 / tenPowNat (-exp).toNat
-    let v := base * scale
-    if neg then -v else v
 
 instance : PyFloatCast String where
   pyFloat s := pyParseFloat s
@@ -282,7 +266,7 @@ private def tenPowNatRat : Nat → Rat
   | n + 1 => 10 * tenPowNatRat n
 
 /-- Parse a Python-style decimal float literal into an *exact* `ℚ` (sign, integer/fractional
-parts, optional `e`/`E` exponent). `inf`/`nan` are not representable in `ℚ` and degrade to `0`. -/
+parts, optional `e`/`E` exponent). A malformed string is a `ValueError`. -/
 private def parseRatString (s : String) : Rat :=
   let t := s.trimAscii.toString
   let tl := t.toLower
@@ -297,28 +281,36 @@ private def parseRatString (s : String) : Rat :=
       else if t.startsWith "+" then (false, (t.drop 1).toString)
       else (false, t)
     let lower := body.map (fun c => if c == 'E' then 'e' else c)
-    let (mant, exp) :=
+    let (mant, exp, expOk) :=
       match lower.splitOn "e" with
-      | [m] => (m, (0 : Int))
-      | [m, e] => (m, ((if e.startsWith "+" then (e.drop 1).toString else e).toInt?).getD 0)
-      | _ => (lower, 0)
-    let (ip, fp) :=
+      | [m] => (m, (0 : Int), true)
+      | [m, e] =>
+          let e' := if e.startsWith "+" then (e.drop 1).toString else e
+          match e'.toInt? with
+          | some n => (m, n, !e'.isEmpty)
+          | none => (m, (0 : Int), false)
+      | _ => (lower, (0 : Int), false)
+    let (ip, fp, partsOk) :=
       match mant.splitOn "." with
-      | [i] => (i, "")
-      | [i, f] => (i, f)
-      | _ => (mant, "")
-    let intVal : Nat := ip.toNat?.getD 0
-    let fracVal : Nat := fp.toNat?.getD 0
-    -- past a double's range the literal is `inf` (the non-finite sentinel) or `0`, as the run twin's
-    -- `pyParseFloat` decides; computing `10 ^ exp` exactly there would never finish
-    if intVal + fracVal == 0 then 0
-    else if exp > 330 then pyRatNonFinite (if neg then "-inf" else "inf")
-    else if exp < -(345 + (fp.length : Int)) then 0
+      | [i] => (i, "", true)
+      | [i, f] => (i, f, true)
+      | _ => ("", "", false)
+    if !expOk || !partsOk || (ip.isEmpty && fp.isEmpty)
+        || !ip.all Char.isDigit || !fp.all Char.isDigit then
+      pyPanic s!"ValueError: could not convert string to float: '{s}'"
     else
-    let base : Rat := (intVal : Rat) + (fracVal : Rat) / tenPowNatRat fp.length
-    let scale : Rat := if exp ≥ 0 then tenPowNatRat exp.toNat else 1 / tenPowNatRat (-exp).toNat
-    let v := base * scale
-    if neg then -v else v
+      let intVal : Nat := ip.toNat?.getD 0
+      let fracVal : Nat := fp.toNat?.getD 0
+      -- past a double's range the literal is `inf` (the non-finite sentinel) or `0`, as the run twin's
+      -- `pyParseFloat` decides; computing `10 ^ exp` exactly there would never finish
+      if intVal + fracVal == 0 then 0
+      else if exp > 330 then pyRatNonFinite (if neg then "-inf" else "inf")
+      else if exp < -(345 + (fp.length : Int)) then 0
+      else
+      let base : Rat := (intVal : Rat) + (fracVal : Rat) / tenPowNatRat fp.length
+      let scale : Rat := if exp ≥ 0 then tenPowNatRat exp.toNat else 1 / tenPowNatRat (-exp).toNat
+      let v := base * scale
+      if neg then -v else v
 
 instance : PyRatCast String where pyRat s := parseRatString s
 

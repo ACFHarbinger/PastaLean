@@ -1,6 +1,7 @@
+from typing import List
 from contracts import *
 
-def strange_sort_list(lst):
+def strange_sort_list(lst: List[int]):
     '''
     Given list of integers, return list in strange order.
     Strange sorting, is when you start with the minimum value,
@@ -11,6 +12,7 @@ def strange_sort_list(lst):
     strange_sort_list([5, 5, 5, 5]) == [5, 5, 5, 5]
     strange_sort_list([]) == []
     '''
+    Requires(all(type(x) == int for x in lst))
     # 1-2. The result is a permutation of the input (same length, same multiset).
     Ensures(len(Result()) == len(lst))
     Ensures(sorted(Result()) == sorted(lst))

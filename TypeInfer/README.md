@@ -212,6 +212,22 @@ Before the per-function work runs, a whole-module pass works out each function's
 fixpoint, so a function that returns another's result gets it too. Then `data = make_pairs(5)` is
 ascribed `List Int`, exactly as if `make_pairs` had been annotated `-> list[int]`.
 
+The same pass flows parameter types **both ways**. Call-site argument types refine the callee
+(`sink(5)` ⇒ `sink`'s `x : int`). The reverse: a callee's inferred parameter type flows back to a
+caller that passes its own parameter through by name:
+
+```python
+def f(d):
+    d["a"] = 1          # f's d : dict[str, int]
+    return d
+
+def g(d):
+    return f(d)         # g's d : dict[str, int], learned from f
+```
+
+Both directions only `join`, and a wrapper chain (`h` → `g` → `f`) is closed by an inner fixpoint
+capped at the number of callers, so it always terminates.
+
 This whole-module step is a single round-trip to the Lean backend (`TypeInfer.inferModule`); the
 Python side only ferries the JSON, per the rule that all analysis lives in Lean.
 
@@ -220,13 +236,13 @@ Python side only ferries the JSON, per the rule that all analysis lives in Lean.
 Today the library:
 
 - reads a type from an **annotation** or a **literal's shape** (P0),
-- **propagates** it through a function to a fixpoint (P1), and
-- flows each function's **return type to its call sites** across the whole module (P2).
+- **propagates** it through a function to a fixpoint (P1),
+- flows each function's **return type to its call sites** across the whole module (P2),
+- flows **argument types into callee parameters** and **callee parameter types back to callers**
+  that pass a parameter through (`g(d): return f(d)`).
 
 Still to come, in order:
 
-- **Argument types to parameters** — the other half of cross-function flow: refine an unannotated
-  parameter from the types it's called with.
 - **`PyAny`, the total fallback** — for the slots that stay `unknown`, box the value into a single
   runtime type that holds anything. That's what makes the transpiler handle *general* Python and
   never simply fail; the cost is that a boxed value isn't provable, so it comes with a warning and a

@@ -19,6 +19,8 @@ def findTheDifference(s: str, t: str) -> str:
     # The function's purpose is to find the single character that was added to a string `s`
     # to create the string `t`. This implies that `t` is a permutation of `s` plus one character.
     Requires(len(t) == len(s) + 1)
+    Requires(all("a" <= c <= "z" for c in s) and all("a" <= c <= "z" for c in t))
+    Requires(all(t.count(c) >= s.count(c) for c in set(s)))
 
     # The relationship between `s`, `t`, and the result can be expressed as a conservation law
     # on the sum of character ordinal values. The total "ordinal mass" of `t` must equal that

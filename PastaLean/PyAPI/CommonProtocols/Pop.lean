@@ -1,4 +1,5 @@
 import PastaLean.Imports
+import PastaLean.PyAPI.PyPanic
 import PastaLean.PyAPI.Dicts
 
 namespace PastaLean
@@ -26,20 +27,24 @@ def pyPop {α κ β : Type} [PyPop α κ β] (container : α) (key : κ)
     (default : Option β := none) : (Option β × α) :=
   PyPop.pyPop container key default
 
-/--
-Local list-pop helper kept here to avoid importing `PastaLean.PyAPI.Lists`, which
-currently exposes other public method names that clash with dictionary names.
--/
+/-- `list.pop` error: empty vs an in-range-failing index. -/
+def pyPopIndexError (len : Nat) : String :=
+  if len == 0 then "IndexError: pop from empty list" else "IndexError: pop index out of range"
+
+/-- Local list-pop helper kept here to avoid importing `PastaLean.PyAPI.Lists`. -/
+
 def pyProtocolListPop (xs : List α) (idx : Int) (default : Option α := none) : (Option α × List α) :=
   if 0 <= idx then
     let natIdx := idx.toNat
     if hUpper : natIdx < xs.length then
       let value := xs.get ⟨natIdx, hUpper⟩
       (some value, xs.eraseIdx natIdx)
-    else
-      (default, xs)
-  else
-    (default, xs)
+    else match default with
+      | some d => (some d, xs)
+      | none => (pyPanic (pyPopIndexError xs.length), xs)
+  else match default with
+    | some d => (some d, xs)
+    | none => (pyPanic (pyPopIndexError xs.length), xs)
 
 /-- Popping from List -/
 instance : PyPop (List α) Int α where
@@ -64,14 +69,16 @@ class PyPopValSeq (σ : Type) (α : outParam Type) where popValAt : σ → Int �
 instance : PyPopRestSeq (List α) where
   popRestAt xs idx :=
     let i := pyPopIndex xs.length idx
-    if 0 ≤ i ∧ i < xs.length then xs.eraseIdx i.toNat else xs
+    if 0 ≤ i ∧ i < xs.length then xs.eraseIdx i.toNat
+    else pyPanic (pyPopIndexError xs.length)
 
 instance [Inhabited α] : PyPopValSeq (List α) α where
   popValAt xs idx :=
     let i := pyPopIndex xs.length idx
-    if 0 ≤ i ∧ i < xs.length then xs[i.toNat]! else default
+    if 0 ≤ i ∧ i < xs.length then xs[i.toNat]!
+    else pyPanic (pyPopIndexError xs.length)
 
-/-- The element `pop(idx)` returns (defaulting to the last). Out-of-range yields `default`. -/
+/-- The element `pop(idx)` returns (defaulting to the last). Out-of-range is an `IndexError`. -/
 def pyPopValue {σ α : Type} [PyPopValSeq σ α] (xs : σ) (idx : Int := -1) : α :=
   PyPopValSeq.popValAt xs idx
 
@@ -94,7 +101,10 @@ class PyDictKeyPop (δ : Type) (κ : outParam Type) (ν : outParam Type) where
   keyPopRest  : δ → κ → δ          -- the dict without `key`
 
 instance [BEq α] [Hashable α] [Inhabited β] : PyDictKeyPop (Std.HashMap α β) α β where
-  keyPopValue m key := (m.get? key).getD default
+  keyPopValue m key :=
+    match m.get? key with
+    | some v => v
+    | none => PastaLean.pyPanic "KeyError"
   keyGetOr m key d := (m.get? key).getD d
   keyPopRest m key := m.erase key
 

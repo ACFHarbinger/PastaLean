@@ -26,7 +26,9 @@ Param left as a metavariable or inferred as the wrong container, so `PyIterable 
 Param whose only use is `str(x)`/`isalpha`/`isdecimal`/`eval` etc.; nothing pins it so the string
 protocol is stuck. *(FIXED this session for `str`/`repr`/`print`: Digits, Multiply, CircularShift.)*
 Remaining: string METHODS/functions on a PyAny — CheckIfLastCharIsALetter, Solve161 (`pyIsAlpha`),
-FixSpaces (`pyStringReplace`), DoAlgebra (`pyEval`), ValidDate (`pyIsDecimal`), DecodeCyclic.
+FixSpaces (`pyStringReplace`), DoAlgebra (`pyEval`), DecodeCyclic.
+ValidDate's `pyIsDecimal` fail was SSA on a type-mutating tuple unpack (`m, d = int(m), int(d)` after
+string slices): versions `m'vN` so `.isdigit()` stays on `String`.
 
 ## G4 — Numeric tower: ℝ vs ℚ vs Float vs ℤ  · LeetCode 12+3 + HE 3
 `math.*` yields ℝ, `/` and float literals yield ℚ, `Float` twin differs — not unified across

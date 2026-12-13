@@ -75,9 +75,9 @@ def passSyntax : (kind : SyntaxNodeKind) → Json →
         `(doElem| let _ := ())
     | _, _ => throwError s!"Unsupported syntax category for Pass node"
 
-/-- `global x` is a codegen no-op: a read-only or in-place-mutated module global already resolves to
-its top-level Lean def, so the declaration adds nothing (a *rebinding* global is refused upstream in
-the visitor). Lowered like `Pass`. -/
+/-- `global x` is a codegen no-op: a read-only module global already resolves to its top-level Lean
+def, and a mutating `global` was rewritten into extra parameters by `threadModuleGlobals`. If a
+`Global` node still reaches here, it is a leftover declaration. Lowered like `Pass`. -/
 @[pygen "Global"]
 def globalSyntax : (kind : SyntaxNodeKind) → Json →
     PygenM (TSyntax kind)
@@ -86,6 +86,17 @@ def globalSyntax : (kind : SyntaxNodeKind) → Json →
     | `doElem, _ => do
         `(doElem| let _ := ())
     | _, _ => throwError s!"Unsupported syntax category for Global node"
+
+/-- `nonlocal x` is stripped by closure conversion (the name becomes a threaded parameter). A leftover
+declaration is a no-op, like `Pass`. -/
+@[pygen "Nonlocal"]
+def nonlocalSyntax : (kind : SyntaxNodeKind) → Json →
+    PygenM (TSyntax kind)
+    | `command, _ => do
+        return ⟨mkNullNode #[]⟩
+    | `doElem, _ => do
+        `(doElem| let _ := ())
+    | _, _ => throwError s!"Unsupported syntax category for Nonlocal node"
 
 @[pygen "Continue"]
 def continueSyntax : (kind : SyntaxNodeKind) → Json →

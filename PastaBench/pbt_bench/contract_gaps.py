@@ -2,15 +2,17 @@
 through one warm backend and list the contracts it breaks, with the witness: each is a contract weaker than
 the problem (a missing `Requires`, e.g. LeetCode's "elements are distinct") or a bug in the solution.
 
-    uv run python PastaBench/pbt_bench/contract_gaps.py [--time 15] [--out gaps.json]
+    uv run python PastaBench/pbt_bench/contract_gaps.py [--time 15] [--jobs 1] [--out gaps.json]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,35 +23,75 @@ from pastalean.refute import refute_file  # noqa: E402
 CORPORA = [ROOT / "PastaBench" / "humaneval", ROOT / "PastaBench" / "leetcode"]
 
 
+def _one(f: Path, time_ms: int) -> tuple[str, list[dict], str | None]:
+    name = f.parent.name
+    try:
+        report = refute_file(f, tests=10 ** 9, time_ms=time_ms)
+    except Exception as e:  # noqa: BLE001
+        return name, [], f"crash: {e}"[:120]
+    gaps = []
+    if report.error:
+        err = report.error[:120]
+    else:
+        err = None
+    for o in report.obligations:
+        w = o.witness
+        if w is not None and w.py == "violates":
+            gaps.append({"problem": name, "function": o.name, "verdict": o.verdict,
+                         "witness": w.python, "explain": w.explain or {}})
+    return name, gaps, err
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--time", type=int, default=15, help="seconds per obligation")
+    ap.add_argument("--jobs", type=int, default=1, help="parallel refute workers (daemon pool)")
     ap.add_argument("--out", type=Path, default=Path("/tmp/contract_gaps.json"))
     args = ap.parse_args()
     files = sorted(p / "solution_contracts.py" for c in CORPORA for p in c.iterdir()
                    if (p / "solution_contracts.py").exists())
     gaps, untested, t0 = [], [], time.monotonic()
-    with Session(target="command", mode="both") as session:
-        for i, f in enumerate(files):
-            try:
-                report = refute_file(f, session=session, tests=10 ** 9, time_ms=args.time * 1000)
-            except Exception as e:  # noqa: BLE001
-                untested.append((f.parent.name, f"crash: {e}"[:120]))
-                continue
-            if report.error:
-                untested.append((f.parent.name, report.error[:120]))
-            for o in report.obligations:
-                w = o.witness
-                if w is not None and w.py == "violates":
-                    gaps.append({"problem": f.parent.name, "function": o.name, "verdict": o.verdict,
-                                 "witness": w.python, "explain": w.explain or {}})
-                    print(f"GAP  {f.parent.name:45} {o.verdict:16} {gaps[-1]['witness']}", flush=True)
-            if (i + 1) % 50 == 0:
-                print(f"... {i + 1}/{len(files)} in {time.monotonic() - t0:.0f}s", flush=True)
+    if args.jobs <= 1:
+        with Session(target="command", mode="both") as session:
+            for i, f in enumerate(files):
+                try:
+                    report = refute_file(f, session=session, tests=10 ** 9, time_ms=args.time * 1000)
+                except Exception as e:  # noqa: BLE001
+                    untested.append((f.parent.name, f"crash: {e}"[:120]))
+                    continue
+                if report.error:
+                    untested.append((f.parent.name, report.error[:120]))
+                for o in report.obligations:
+                    w = o.witness
+                    if w is not None and w.py == "violates":
+                        gaps.append({"problem": f.parent.name, "function": o.name, "verdict": o.verdict,
+                                     "witness": w.python, "explain": w.explain or {}})
+                        print(f"GAP  {f.parent.name:45} {o.verdict:16} {gaps[-1]['witness']}", flush=True)
+                if (i + 1) % 50 == 0:
+                    print(f"... {i + 1}/{len(files)} in {time.monotonic() - t0:.0f}s", flush=True)
+    else:
+        os.environ["PASTALEAN_DAEMON_POOL"] = str(args.jobs)
+        done = 0
+        with ThreadPoolExecutor(args.jobs) as ex:
+            futs = [ex.submit(_one, f, args.time * 1000) for f in files]
+            for fut in as_completed(futs):
+                name, g, err = fut.result()
+                done += 1
+                gaps.extend(g)
+                if err:
+                    untested.append((name, err))
+                for row in g:
+                    print(f"GAP  {row['problem']:45} {row['verdict']:16} {row['witness']}", flush=True)
+                if done % 50 == 0:
+                    print(f"... {done}/{len(files)} in {time.monotonic() - t0:.0f}s", flush=True)
     args.out.write_text(json.dumps({"gaps": gaps, "untested": untested}, indent=1))
     print(f"{len(gaps)} contract gaps in {len(files)} solutions ({len(untested)} untestable); "
           f"{time.monotonic() - t0:.0f}s; details in {args.out}")
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
 
 if __name__ == "__main__":

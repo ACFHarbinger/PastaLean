@@ -4,10 +4,10 @@ import Std.Tactic.Do
 
 open PastaLean
 open Libraries
+open Libraries.datetime
 open Std.Do
 
 set_option linter.all false
-set_option mvcgen.warning false
 
 set_option maxHeartbeats 800000
 
@@ -36,11 +36,18 @@ from contracts import *
 inf = float('inf')
 
 def maximumEnergy(energy: List[int], k: int) -> int:
-    Requires(k > 0)
-    # The problem implies there's energy to be had. An empty energy list
-    # would make the logic return -inf, which can be valid, but typically
-    # problem constraints ensure len(energy) >= 1.
-    Requires(len(energy) > 0)
+    # 1 <= energy.length; 1 <= k <= energy.length - 1; -1000 <= energy[i] <= 1000.
+    Requires(len(energy) >= 1)
+    Requires(k >= 1)
+    Requires(k <= len(energy) - 1)
+    Requires(all(-1000 <= x for x in energy))
+    Requires(all(x <= 1000 for x in energy))
+    # Starting at magician `start`, absorb energy[start], energy[start+k], ... until
+    # the next teleport would fall off the line. The result is the best such path.
+    Ensures(Result() == max(
+        sum(energy[i] for i in range(start, len(energy), k))
+        for start in range(len(energy))
+    ))
     ans = -inf
     n = len(energy)
     for i in range(n - k, n):
@@ -71,7 +78,7 @@ def maximumEnergy := fun (energy : List Int) ↦ fun (k : Int) ↦
   (do
     let mut ans : Int := -inf
     let mut n : Int := PastaLean.pyLen energy
-    for i in (PastaLean.pyRange n (n -ₚ k))do
+    for i in (PastaLean.pyRange n (n -ₚ k)) do
       let mut j : Int := i
       let mut s : Int := (0 : Int)
       while (j ≥ (0 : Int)) do
@@ -89,23 +96,58 @@ def maximumEnergy := fun (energy : List Int) ↦ fun (k : Int) ↦
         j := j -ₚ k
     return ans : Id _)
 
+@[spec]
 theorem maximumEnergy_spec :
-    ⦃⌜k > (0 : Int) ∧ PastaLean.pyLen energy > (0 : Int)⌝⦄ maximumEnergy energy k ⦃⇓_ => ⌜True⌝⦄ :=
+    ⦃⌜(((PastaLean.pyLen energy ≥ (1 : Int) ∧ k ≥ (1 : Int)) ∧ k ≤ PastaLean.pyLen energy -ₚ (1 : Int)) ∧
+            ∀ x ∈ PastaLean.pyIter energy, -(1000 : Int) ≤ x) ∧
+          ∀ x ∈ PastaLean.pyIter energy, x ≤ (1000 : Int)⌝⦄
+      maximumEnergy energy k ⦃⇓ans =>
+      ⌜ans =
+          PastaLean.pyMax
+            ((PastaLean.pyRange (PastaLean.pyLen energy)).map fun (start : Int) =>
+              PastaLean.pySum
+                ((PastaLean.pyRange (PastaLean.pyLen energy) start k).map fun (i : Int) => energy⦋i⦌))⌝⦄ :=
   by
-  try (apply Std.Do.Triple.of_entails_wp; intro _; exact True.intro)
+  try
+    mvcgen [maximumEnergy, PastaLean.pyRange_forIn, PastaLean.pyRange_forIn_start] invariants
+    · ⇓⟨cur, ans⟩ => ⌜True⌝
+  taste?
   all_goals sorry
+
+theorem maximumEnergy_correct :
+    ∀ (energy : List Int),
+      ∀ (k : Int),
+        ((((PastaLean.pyLen energy ≥ (1 : Int) ∧ k ≥ (1 : Int)) ∧ k ≤ PastaLean.pyLen energy -ₚ (1 : Int)) ∧
+              ∀ x ∈ PastaLean.pyIter energy, -(1000 : Int) ≤ x) ∧
+            ∀ x ∈ PastaLean.pyIter energy, x ≤ (1000 : Int)) →
+          let ans := (maximumEnergy energy k).run;
+          ans =
+            PastaLean.pyMax
+              ((PastaLean.pyRange (PastaLean.pyLen energy)).map fun (start : Int) =>
+                PastaLean.pySum
+                  ((PastaLean.pyRange (PastaLean.pyLen energy) start k).map fun (i : Int) => energy⦋i⦌)) :=
+  by
+  intro energy k hpre
+  exact maximumEnergy_spec hpre
 
 def maximumEnergy'rn := fun (energy : List Int) ↦ fun (k : Int) ↦
   Id.run
     (do
-      let _ := Libraries.passta.pyPassRequires (decide (k > (0 : Int)))
-      -- The problem implies there's energy to be had. An empty energy list
-      -- would make the logic return -inf, which can be valid, but typically
-      -- problem constraints ensure len(energy) >= 1.
-      let _ := Libraries.passta.pyPassRequires (decide (PastaLean.pyLen energy > (0 : Int)))
+      -- 1 <= energy.length; 1 <= k <= energy.length - 1; -1000 <= energy[i] <= 1000.
+      let _ := Libraries.passta.pyPassRequires (decide (PastaLean.pyLen energy ≥ (1 : Int)))
+      let _ := Libraries.passta.pyPassRequires (decide (k ≥ (1 : Int)))
+      let _ := Libraries.passta.pyPassRequires (decide (k ≤ PastaLean.pyLen energy -ₚ (1 : Int)))
+      let _ :=
+        Libraries.passta.pyPassRequires
+          (PastaLean.pyAll ((PastaLean.pyIter energy).map fun (x : Int) => decide (-(1000 : Int) ≤ x)))
+      let _ :=
+        Libraries.passta.pyPassRequires
+          (PastaLean.pyAll ((PastaLean.pyIter energy).map fun (x : Int) => decide (x ≤ (1000 : Int))))
+      -- Starting at magician `start`, absorb energy[start], energy[start+k], ... until
+      -- the next teleport would fall off the line. The result is the best such path.
       let mut ans : Int := -inf
       let mut n : Int := PastaLean.pyLen energy
-      for i in (PastaLean.pyRange n (n -ₚ k))do
+      for i in (PastaLean.pyRange n (n -ₚ k)) do
         let mut j : Int := i
         let mut s : Int := (0 : Int)
         while (j ≥ (0 : Int)) do

@@ -14,6 +14,9 @@ def fruit_distribution(s: str, n: int) -> int:
     fruit_distribution("100 apples and 1 oranges",120) -> 120 - 100 - 1 = 19
     """
     Requires(n >= 0)
+    Requires(len(s.split(" ")) >= 4)
+    Requires(s.split(" ")[0].lstrip("-").isdigit())
+    Requires(s.split(" ")[3].lstrip("-").isdigit())
     Ensures(Result() == n - int(s.split(" ")[0]) - int(s.split(" ")[3]))
 
     words = s.split(" ")
