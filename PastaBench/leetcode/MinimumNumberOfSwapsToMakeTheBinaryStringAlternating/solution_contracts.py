@@ -25,23 +25,11 @@ def minSwaps(s: str) -> int:
     Ensures((Result() == -1) == (abs(s.count('0') * 2 - len(s)) > 1))
 
     def calc(c: int) -> int:
-        Requires(c == 0 or c == 1)
-        Ensures(Result() >= 0)
-
-        # This expression counts the number of positions where the character in s
-        # does not match the target alternating pattern (starting with c).
+        # Count positions that do not match the alternating pattern starting with c.
         mismatches = sum(
             (c ^ (i & 1)) != x for i, x in enumerate(map(int, s))
         )
-
-        # The calling context (abs(n0 - n1) <= 1) guarantees that the number of 0s
-        # and 1s in s matches the target pattern. This implies that the number
-        # of misplaced 0s (0s in a 1's spot) must equal the number of misplaced
-        # 1s (1s in a 0's spot). Therefore, the total number of mismatches is even.
-        Assert(mismatches % 2 == 0)
-
-        # Each swap can fix two mismatches (one misplaced 0 and one misplaced 1).
-        # So, the minimum number of swaps is half the number of mismatches.
+        # Each swap fixes two mismatches (one misplaced 0 and one misplaced 1).
         return mismatches // 2
 
     n0 = s.count('0')

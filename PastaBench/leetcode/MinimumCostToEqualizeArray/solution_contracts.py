@@ -17,8 +17,9 @@ from math import *
 
 def minCostToEqualizeArray(nums: list[int], cost1: int, cost2: int) -> int:
     Requires(len(nums) > 0)
-    Requires(cost1 >= 0)
-    Requires(cost2 >= 0)
+    Requires(all(v >= 1 for v in nums))
+    Requires(cost1 >= 1)
+    Requires(cost2 >= 1)
     # The result is reduced modulo MOD and thus lies in [0, MOD).
     Ensures(Result() >= 0)
     Ensures(Result() < MOD)

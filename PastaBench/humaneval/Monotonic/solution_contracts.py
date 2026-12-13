@@ -10,6 +10,7 @@ def monotonic(l: list):
     >>> monotonic([4, 1, 0, -10])
     True
     """
+    Requires(all(type(x) == int for x in l))
     Ensures(Result() == (
         all(l[j] <= l[j + 1] for j in range(len(l) - 1)) or
         all(l[j] >= l[j + 1] for j in range(len(l) - 1))

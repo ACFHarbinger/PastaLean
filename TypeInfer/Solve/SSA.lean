@@ -76,6 +76,40 @@ private def setAssignTarget (s : Json) (name : String) : Json :=
   if (getField s "targets").isSome then s.setObjVal! "targets" (Json.arr #[nameNode name])
   else s.setObjVal! "target" (nameNode name)
 
+/-- The type this assignment writes into each `Name` in a (possibly nested) unpack target.
+Mirrors `bindTargetType` but returns the pairs instead of joining them into an env. -/
+partial def targetTypePairs (target : Json) (t : PyType) : List (String × PyType) :=
+  match nodeTypeOf target with
+  | some "Name" => match nameId? target with | some n => [(n, t)] | none => []
+  | some "Tuple" | some "List" =>
+      let elts := (target.getObjValAs? (Array Json) "elts").toOption.getD #[]
+      match t with
+      | .tuple es =>
+          (List.range elts.size).flatMap fun i =>
+            targetTypePairs elts[i]! (es[i]?.getD .unknown)
+      | _ => elts.toList.flatMap fun elt => targetTypePairs elt t.elemType
+  | some "Starred" =>
+      match getField target "value" with
+      | some v => targetTypePairs v (.list t.elemType)
+      | none => []
+  | _ => []
+
+/-- Rewrite `Name` ids in an unpack target (nested tuples included). -/
+partial def mapTargetIds (f : String → String) (t : Json) : Json :=
+  match nodeTypeOf t with
+  | some "Name" =>
+      match nameId? t with
+      | some n => t.setObjVal! "id" (Json.str (f n))
+      | none => t
+  | some "Tuple" | some "List" =>
+      let elts := (t.getObjValAs? (Array Json) "elts").toOption.getD #[]
+      t.setObjVal! "elts" (Json.arr (elts.map (mapTargetIds f)))
+  | some "Starred" =>
+      match getField t "value" with
+      | some v => t.setObjVal! "value" (mapTargetIds f v)
+      | none => t
+  | _ => t
+
 /-- origName → curName / origName → type, from the table. -/
 private def renOf (tbl : Std.HashMap String (String × PyType)) : Std.HashMap String String :=
   tbl.fold (fun m k (cn, _) => m.insert k cn) {}
@@ -110,7 +144,33 @@ partial def ssaStmts (sigs : Sigs) (n0 : Nat) (tbl0 : Std.HashMap String (String
                 else
                   tbl := tbl.insert x (cn, PyType.join t0 t)
                   out := out.push (if cn == x then s else setAssignTarget s cn)
-        | none => out := out.push (ssaRewriteUses ren s)
+        | none =>
+            -- Tuple/list unpack (`m, d = date[:2], date[3:5]` then `m, d = int(m), int(d)`):
+            -- version each name whose type mutates, the same as a single-target assign.
+            match getField s "target", getField s "value" with
+            | some target, some value =>
+                if nodeTypeOf target == some "Tuple" || nodeTypeOf target == some "List" then
+                  let rhsT := typeOfExpr sigs (envOf tbl) value
+                  let s := s.setObjVal! "value" (ssaRewriteUses ren value)
+                  let mut nameMap : Std.HashMap String String := {}
+                  for (x, t) in targetTypePairs target rhsT do
+                    match tbl.get? x with
+                    | none =>
+                        tbl := tbl.insert x (x, t)
+                        nameMap := nameMap.insert x x
+                    | some (cn, t0) =>
+                        if isTypeMutation t0 t then
+                          n := n + 1
+                          let nm := s!"{x}'v{n}"
+                          tbl := tbl.insert x (nm, t)
+                          nameMap := nameMap.insert x nm
+                        else
+                          tbl := tbl.insert x (cn, PyType.join t0 t)
+                          nameMap := nameMap.insert x cn
+                  out := out.push (s.setObjVal! "target" (mapTargetIds (fun x => nameMap.getD x x) target))
+                else
+                  out := out.push (ssaRewriteUses ren s)
+            | _, _ => out := out.push (ssaRewriteUses ren s)
     | some "If" =>
         let s := match getField s "test" with | some c => s.setObjVal! "test" (ssaRewriteUses ren c) | none => s
         let body := (s.getObjValAs? (Array Json) "body").toOption.getD #[]

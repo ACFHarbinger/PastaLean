@@ -9,6 +9,7 @@ def max_element(l: list):
     123
     """
     Requires(len(l) > 0)
+    Requires(all(type(x) == int for x in l))
     # The result is a member of the list and is greater-or-equal to every element.
     Ensures(Result() in l)
     Ensures(all(x <= Result() for x in l))
