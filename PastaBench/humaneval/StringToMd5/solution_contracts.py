@@ -8,6 +8,8 @@ def string_to_md5(text):
 
     >>> string_to_md5('Hello world') == '3e25960a79dbc69b674cd4ec67a72c62'
     """
+    Requires(text is not None)
+    Requires(isinstance(text, str))
     # md5 itself relies on hashlib (unsupported by PastaLean); the only
     # faithfully-representable behaviour is the empty-string case.
     Ensures(text != "" or Result() is None)

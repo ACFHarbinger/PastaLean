@@ -186,3 +186,36 @@ private def exprS (v : Json) : Json := Json.mkObj [("node_type", .str "Expr"), (
   let hTy := ((params.get? "func").getD #[])[0]?
   (match hTy with | some PyType.any => false | _ => true)
     && (params.get? "my_sum").getD #[] != #[PyType.any, PyType.any]
+
+/-! ### SSA versions a type-mutating tuple unpack (`m, d = int(m), int(d)` after string slices) -/
+
+private def sliceNode (lo hi : Option Json) : Json :=
+  Json.mkObj [("node_type", .str "Slice"),
+    ("lower", lo.getD Json.null), ("upper", hi.getD Json.null), ("step", Json.null)]
+private def subSlice (c : Json) (lo hi : Option Json) : Json :=
+  Json.mkObj [("node_type", .str "Subscript"), ("value", c), ("slice", sliceNode lo hi)]
+private def tup (elts : List Json) : Json :=
+  Json.mkObj [("node_type", .str "Tuple"), ("elts", Json.arr elts.toArray)]
+private def annStr : Json := Json.mkObj [("node_type", .str "Name"), ("id", .str "str")]
+private def funcDefAnn (fname : String) (params : List (String × Json)) (body : List Json) : Json :=
+  let args := params.toArray.map fun (p, ann) =>
+    Json.mkObj [("arg", .str p), ("annotation", ann)]
+  Json.mkObj [("node_type", .str "FunctionDef"), ("name", .str fname),
+    ("args", Json.mkObj [("args", Json.arr args)]), ("body", Json.arr body.toArray)]
+
+-- ValidDate shape: `m, d, y = date[:2], date[3:5], date[6:]` then `m, d = int(m), int(d)`.
+-- SSA must version `m`/`d` at the `int(...)` unpack so they stay `str` then `int`, not `PyAny`.
+#guard
+  let date := name "date"
+  let unpack1 := assign (tup [name "m", name "d", name "y"])
+    (tup [subSlice date none (some (const (.num 2))),
+          subSlice date (some (const (.num 3))) (some (const (.num 5))),
+          subSlice date (some (const (.num 6))) none])
+  let unpack2 := assign (tup [name "m", name "d"])
+    (tup [call (name "int") [name "m"], call (name "int") [name "d"]])
+  let fn := funcDefAnn "valid_md" [("date", annStr)] [unpack1, unpack2, ret (name "m")]
+  let body := ((ssaFunction {} fn).getObjValAs? (Array Json) "body").toOption.getD #[]
+  let tgt2 := (body[1]?.bind (fun s => (s.getObjVal? "target").toOption)).getD (Json.obj {})
+  let ids := ((tgt2.getObjValAs? (Array Json) "elts").toOption.getD #[]).toList.filterMap
+    (fun e => (e.getObjValAs? String "id").toOption)
+  ids.any (·.contains "'v") && !(ids.contains "m") && !(ids.contains "d")

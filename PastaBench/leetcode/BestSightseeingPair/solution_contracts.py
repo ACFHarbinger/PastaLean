@@ -17,6 +17,7 @@ from math import *
 
 def maxScoreSightseeingPair(values: List[int]) -> int:
     Requires(len(values) >= 2)
+    Requires(all(v >= 1 for v in values))
     # This implementation is only correct if the maximum score is non-negative.
     # A sufficient condition for this is that all values are >= 1, which guarantees
     # that any score `values[i] + values[j] + i - j` is at least `1 + 1 - 1 = 1`.

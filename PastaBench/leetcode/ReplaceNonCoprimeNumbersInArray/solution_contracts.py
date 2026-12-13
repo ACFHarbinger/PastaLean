@@ -17,6 +17,8 @@ from contracts import *
 
 
 def replaceNonCoprimes(nums: List[int]) -> List[int]:
+    Requires(len(nums) >= 1)
+    Requires(all(x >= 1 for x in nums))
     Ensures(all(gcd(Result()[i], Result()[i+1]) == 1 for i in range(len(Result()) - 1)))
     stk: List[int] = []
     for x in nums:

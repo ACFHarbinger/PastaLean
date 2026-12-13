@@ -35,17 +35,16 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   (`n * n ≠ 1764`: 70k tests → 78 once added, with distance-scaled `PyArb.climb` moves). Check the other
   decision shapes the same way: `Nat.ble`/`Int.decLe` forms, `%`, membership in a `Std.HashMap`/`PySet`.
 - **Mutation benchmark** (`PastaBench/pbt_bench/mutants.py`): the main measure from now on — kill rate
-  over mutants whose contract a test input violates (58/58 at 80 problems × 2), and originals refuted
-  (5/80, all listed in `contract_gaps.json`: missing `Requires` such as "adjacent elements differ").
-  Still open: `ValidDate`'s slicing type errors (translation).
+  over mutants whose contract a test input violates (55/57 at 80 problems × 2; was 58/58), and originals
+  refuted (0/80, was 5/80). The two misses (`FindTriangularSumOfAnArray`, `MaskingPersonalInformation`)
+  ran out the 30s budget; neither contract was in the gap set. `ValidDate`'s slicing type errors were
+  SSA on a type-mutating tuple unpack (`TypeInfer/Solve/SSA.lean`).
 - **Crossover** (`PyArb.crossover`, used by the coverage search) solved a conjunction no single branch
   steers toward (`FileNameCheck`: three digits AND a valid name → `'b207.exe'`); structures other than
   strings, lists and tuples still use the default (keep the first value).
-- **Fix the PastaBench contracts refute broke** (`PastaBench/pbt_bench/contract_gaps.py`, report in
-  `PastaBench/pbt_bench/results/contract_gaps.json`): 33 of 464 solutions. Most lack a `Requires` the
-  problem states (distinct / positive elements, a rotated sorted input, a digit string, untyped parameters
-  that admit `None`); some are wrong outright (`MirrorReflection`: "result 2 whenever p != 1";
-  `CountTestedDevices`; `MaxSumOfAPairWithEqualSumOfDigits`: "always -1").
+- **PastaBench solutions with no contracts** (5 of 464, so refute cannot test them): `IntToMiniRoman`,
+  `ArmstrongNumber`, `MinimumSumOfFourDigitNumberAfterSplittingDigits`,
+  `NumberOfSmoothDescentPeriodsOfAStock`, `TakingMaximumEnergyFromTheMysticDungeon`.
 - **Held-out evaluation**: `PastaBench/pbt_bench/heldout.py` (CrossHair's own examples). Misses:
   `getattr` with a computed name, contracts on methods (`__eq__` with `self` symbolic) and `abc.ABC`
   bases, aliasing inputs (the same list twice; value semantics cannot express it).
@@ -85,11 +84,14 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 
 ## Libraries
 
+- **numpy/scipy `lstsq` / `pinv`**: LU-based `det`/`inv`/`solve` (any square size) and rectangular
+  `lu` now ship; the next factorization consumers for DLT/homography are least squares and the
+  pseudoinverse (`A⁺` from SVD / normal equations).
 - **`zoneinfo`**: `ZoneInfo("America/New_York")` via `Std.Time`'s tz database. Needs `datetime`'s
   time zone to become "offset at an instant" (a `tzinfo` with rules), `utcoffset(dt)`/`tzname(dt)`
   taking the datetime, `fold` for ambiguous local times, and an opaque rules value in the provable twin.
-- **`datetime`**: `strptime`; float arguments to `timedelta` (`timedelta(hours=1.5)`); `isocalendar()`,
-  `fromisocalendar`, `fromtimestamp`, `utcfromtimestamp`; `%U %W %G %V %c %x %X %z %Z` in `strftime`.
+  Naive `fromtimestamp`/`date.fromtimestamp` still use the current local offset, not the historical
+  zone at that instant.
 - **`json`**: `load`/`dump` (file objects), `object_hook`/`object_pairs_hook`/`default`/`cls`,
   `NaN`/`Infinity` (floats are exact rationals; reals with infinities are not modelled), a user `dict`
   passed to `dumps` comes out in `Std.HashMap` order rather than insertion order.

@@ -2,8 +2,13 @@ from contracts import *
 
 
 def maxValue(n: str, x: int) -> str:
-    Requires(0 <= x)
+    Requires(1 <= x)
     Requires(x <= 9)
+    Requires(len(n) >= 1)
+    Requires(
+        (n[0] != "-" and all("1" <= c <= "9" for c in n))
+        or (n[0] == "-" and len(n) > 1 and all("1" <= c <= "9" for c in n[1:]))
+    )
     Ensures(len(Result()) == len(n) + 1)
     i = 0
     if n[0] == '-':

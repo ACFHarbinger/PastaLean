@@ -16,10 +16,8 @@ from math import *
 from contracts import *
 
 def countDistinctIntegers(nums: List[int]) -> int:
-    # The string reversal logic implies non-negative integers are expected.
-    # e.g., str(-123)[::-1] is "321-", which int() fails to parse.
-    # This is a reasonable precondition for the function to operate correctly.
-    # Requires(all(x >= 0 for x in nums))  <- This is assumed, but not expressible in simple arithmetic.
+    # Positive integers: reversing digits of a negative is not a well-formed int (str(-123)[::-1] == "321-").
+    Requires(all(x >= 1 for x in nums))
 
     # The result is the number of unique integers after adding the reversed form of each number.
     # This will be at least the number of unique integers in the original list.

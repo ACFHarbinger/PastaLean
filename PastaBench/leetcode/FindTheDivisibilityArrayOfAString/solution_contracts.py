@@ -18,6 +18,7 @@ from math import *
 
 def divisibilityArray(word: str, m: int) -> List[int]:
     Requires(m > 0)
+    Requires(word.isdigit())
     # The result has one entry per character in the input
     Ensures(len(Result()) == len(word))
     # Each entry is 0 or 1 and indicates whether the corresponding prefix is divisible by m

@@ -38,6 +38,8 @@ def minPath(grid, k):
     # grid, which is what makes the cell found below well defined.
     Requires(all(all(v >= 1 and v <= len(grid) * len(grid) for v in row) for row in grid))
     Requires(any(1 in row for row in grid))
+    # Every integer in [1, N*N] appears exactly once (a permutation of the square).
+    Requires(len(set(v for row in grid for v in row)) == len(grid) * len(grid))
 
     Ensures(len(Result()) == k)
     # The optimal path oscillates between the cell holding 1 and its cheapest neighbour.
