@@ -17,11 +17,18 @@ from contracts import *
 inf = float('inf')
 
 def maximumEnergy(energy: List[int], k: int) -> int:
-    Requires(k > 0)
-    # The problem implies there's energy to be had. An empty energy list
-    # would make the logic return -inf, which can be valid, but typically
-    # problem constraints ensure len(energy) >= 1.
-    Requires(len(energy) > 0)
+    # 1 <= energy.length; 1 <= k <= energy.length - 1; -1000 <= energy[i] <= 1000.
+    Requires(len(energy) >= 1)
+    Requires(k >= 1)
+    Requires(k <= len(energy) - 1)
+    Requires(all(-1000 <= x for x in energy))
+    Requires(all(x <= 1000 for x in energy))
+    # Starting at magician `start`, absorb energy[start], energy[start+k], ... until
+    # the next teleport would fall off the line. The result is the best such path.
+    Ensures(Result() == max(
+        sum(energy[i] for i in range(start, len(energy), k))
+        for start in range(len(energy))
+    ))
     ans = -inf
     n = len(energy)
     for i in range(n - k, n):
