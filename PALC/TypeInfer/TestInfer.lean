@@ -135,6 +135,58 @@ private def exprS (v : Json) : Json := Json.mkObj [("node_type", .str "Expr"), (
   let (_, params) := collectSigs (module [sink, c1, c2])
   (params.get? "sink").getD #[] == #[PyType.any]
 
+/-! ### P2c — a callee's parameter type flows back to a caller that passes a param through -/
+
+-- `f` writes `d["a"] = 1` so `d : dict[str, int]`; `g(d): return f(d)` learns the same type.
+#guard
+  let f := funcDefP "f" ["d"]
+    [assign (subscript (name "d") (const (.str "a"))) (const (.num 1)), ret (name "d")]
+  let g := funcDefP "g" ["d"] [ret (call (name "f") [name "d"])]
+  let (_, params) := collectSigs (module [f, g])
+  (params.get? "g").getD #[] == #[.dict .str .int]
+
+-- A chain of wrappers: `h` → `g` → `f` still types `h`'s param.
+#guard
+  let f := funcDefP "f" ["d"]
+    [assign (subscript (name "d") (const (.str "a"))) (const (.num 1)), ret (name "d")]
+  let g := funcDefP "g" ["d"] [ret (call (name "f") [name "d"])]
+  let h := funcDefP "h" ["d"] [ret (call (name "g") [name "d"])]
+  let (_, params) := collectSigs (module [f, g, h])
+  (params.get? "h").getD #[] == #[.dict .str .int]
+
+-- Keyword passthrough: `g(d): return f(x=d)` with `f(x)` inferred int from `x << 1`.
+#guard
+  let f := funcDefP "f" ["x"]
+    [ret (binop "lshift" (name "x") (const (.num 1)))]
+  let g := funcDefP "g" ["d"]
+    [ret (Json.mkObj [("node_type", .str "Call"), ("func", name "f"),
+                      ("args", Json.arr #[]),
+                      ("keywords", Json.mkObj [("x", name "d")])])]
+  let (_, params) := collectSigs (module [f, g])
+  (params.get? "g").getD #[] == #[PyType.int]
+
+-- Conflicting evidence (callee wants int, another call site passes str) joins to `any`.
+#guard
+  let f := funcDefP "f" ["x"]
+    [ret (binop "lshift" (name "x") (const (.num 1)))]
+  let g := funcDefP "g" ["x"] [ret (call (name "f") [name "x"])]
+  let c := funcDefP "c" [] [exprS (call (name "g") [const (.str "s")])]
+  let (_, params) := collectSigs (module [f, g, c])
+  (params.get? "g").getD #[] == #[PyType.any]
+
+-- Higher-order: `func(h): return h(1,2,3)` with `func(my_sum)` where `my_sum` has two params.
+-- Usage types `h` as a 3-arg `.fn`; the function-value is 2-arg. Must stay callable, not `.any`.
+#guard
+  let my_sum := funcDefP "my_sum" ["a", "b"]
+    [ret (binop "add" (name "a") (name "b"))]
+  let func := funcDefP "func" ["h"]
+    [ret (call (name "h") [const (.num 1), const (.num 2), const (.num 3)])]
+  let site := assign (name "b") (call (name "func") [name "my_sum"])
+  let (_, params) := collectSigs (module [my_sum, func, site])
+  let hTy := ((params.get? "func").getD #[])[0]?
+  (match hTy with | some PyType.any => false | _ => true)
+    && (params.get? "my_sum").getD #[] != #[PyType.any, PyType.any]
+
 /-! ### SSA versions a type-mutating tuple unpack (`m, d = int(m), int(d)` after string slices) -/
 
 private def sliceNode (lo hi : Option Json) : Json :=

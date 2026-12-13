@@ -108,10 +108,6 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   the `[]` coercion to `Option` gets stuck on the element type.
 - **`getattr(obj, computed_name)`** is not translated (dispatch over the class's method names).
 
-- **Callee parameter types do not flow back to callers** in TypeInfer: `def g(d): return f(d)` leaves
-  `d` untyped even when `f`'s `d` is inferred `dict[str, int]` (refute works around it for its checkers
-  with `refine_params`). Interproc only flows argument types into callee parameters.
-
 - **Lambdas whose body raises** (`lambda: timedelta(days=10**9)`): the lambda is not lowered as an
   action, so calling it neither awaits nor propagates the exception.
 - **User exception classes** (`class MyError(ValueError)`): the hierarchy table in `Core.lean`
