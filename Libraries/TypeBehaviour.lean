@@ -58,6 +58,12 @@ def numpyBehaviour? (member : String) : Option Libraries.Behaviour :=
   else if ["argmax", "argmin", "searchsorted"].contains member then some (ofArg0 fun _ => .int)
   else if ["argsort", "nonzero", "shape"].contains member then some (ofArg0 fun _ => .list .int)
   else if ["any", "all"].contains member then some (ofArg0 fun _ => .bool)
+  -- `det(a)` is a scalar in the argument's field; `inv(a)` keeps the matrix type.
+  else if member == "det" then some (ofArg0 scalarField)
+  else if member == "inv" then some (ofArg0 id)
+  -- `solve(a, b)` has the shape of `b`.
+  else if member == "solve" then
+    some { returns := fun as => (as[1]?).getD .unknown }
   -- `qr(a)` → `(q, r)`, two matrices in the argument's field.
   else if member == "qr" then some (ofArg0 fun t => .tuple [t, t])
   -- `eigh(a)` → `(w, v)`: eigenvalue vector + eigenvector matrix; `eigvalsh(a)` → `w`.
@@ -75,7 +81,13 @@ namespace Libraries.scipy
 /-- Return type of a `scipy` member, for TypeInfer (all `.float` in this supported subset). -/
 def scipyBehaviour? (member : String) : Option Libraries.Behaviour :=
   if ["factorial", "comb", "perm", "gamma", "erf", "pi", "golden", "golden_ratio", "tmean",
-      "gmean", "hmean", "norm", "det"].contains member then some (Libraries.Behaviour.const .float)
+      "gmean", "hmean", "norm"].contains member then some (Libraries.Behaviour.const .float)
+  else if member == "det" then
+    some { returns := fun as => Libraries.numpy.scalarField ((as[0]?).getD .unknown) }
+  else if member == "inv" then
+    some { returns := fun as => (as[0]?).getD .unknown }
+  else if member == "solve" then
+    some { returns := fun as => (as[1]?).getD .unknown }
   -- `lu(a)` → `(p, l, u)`, three matrices in the argument's field.
   else if member == "lu" then
     some { returns := fun as => let t := (as[0]?).getD .unknown; .tuple [t, t, t] }
