@@ -4,10 +4,10 @@ import Std.Tactic.Do
 
 open PastaLean
 open Libraries
+open Libraries.datetime
 open Std.Do
 
 set_option linter.all false
-set_option mvcgen.warning false
 
 set_option maxHeartbeats 800000
 
@@ -35,29 +35,34 @@ from operator import *
 from math import *
 
 def getDescentPeriods(prices: List[int]) -> int:
-    # No external precondition needed
-    # We'll prove safety of all indexing and nonnegativity of the result
+    Requires(len(prices) >= 1)
+    # A smooth descent period is a contiguous subarray where each step drops by exactly 1
+    # (a single day always counts). The result is the number of such subarrays.
+    Ensures(
+        Result()
+        == sum(
+            1
+            for i in range(len(prices))
+            for j in range(i, len(prices))
+            if all(prices[k - 1] - prices[k] == 1 for k in range(i + 1, j + 1))
+        )
+    )
     ans = 0
     i = 0
     n = len(prices)
-    Ensures(ans >= 0)  # the total count is always nonnegative
-    # outer loop: scan start of each descent segment
     while i < n:
         Invariant(0 <= i)
         Invariant(i <= n)
         Invariant(ans >= 0)
         Decreases(n - i)
-        # inner loop: extend the descent run as long as each step drops by exactly 1
         j = i + 1
         while j < n and prices[j - 1] - prices[j] == 1:
             Invariant(0 <= j)
             Invariant(j <= n)
             Decreases(n - j)
             j += 1
-        # at least the 1-day segment
         cnt = j - i
         Assert(cnt >= 1)
-        # add number of sub-periods in this descent: 1 + 2 + ... + cnt
         ans += (1 + cnt) * cnt // 2
         i = j
     return ans
@@ -75,61 +80,74 @@ def getDescentPeriods := fun (prices : List Int) ↦
       let _ := Libraries.passta.pyPassInvariant (decide (i ≤ n))
       let _ := Libraries.passta.pyPassInvariant (decide (ans ≥ (0 : Int)))
       let _ := Libraries.passta.pyPassDecreases (n -ₚ i)
-      -- inner loop: extend the descent run as long as each step drops by exactly 1
       let mut j : Int := i +ₚ (1 : Int)
       while (j < n ∧ prices⦋j -ₚ (1 : Int)⦌ -ₚ prices⦋j⦌ = (1 : Int)) do
         let _ := Libraries.passta.pyPassInvariant (decide ((0 : Int) ≤ j))
         let _ := Libraries.passta.pyPassInvariant (decide (j ≤ n))
         let _ := Libraries.passta.pyPassDecreases (n -ₚ j)
         j := j +ₚ (1 : Int)
-      -- at least the 1-day segment
       let mut cnt : Int := j -ₚ i
       let _ := Libraries.passta.pyPassAssert (decide (cnt ≥ (1 : Int)))
-      -- add number of sub-periods in this descent: 1 + 2 + ... + cnt
       ans := ans +ₚ PastaLean.pyFloorDiv (((1 : Int) +ₚ cnt) *ₚ cnt) (2 : Int)
       i := j
     return ans : Id _)
 
 @[spec]
-theorem getDescentPeriods_spec : ⦃⌜True⌝⦄ getDescentPeriods prices ⦃⇓ans => ⌜ans ≥ (0 : Int)⌝⦄ :=
+theorem getDescentPeriods_spec :
+    ⦃⌜PastaLean.pyLen prices ≥ (1 : Int)⌝⦄ getDescentPeriods prices ⦃⇓ans =>
+      ⌜ans =
+          PastaLean.pySum
+            ((PastaLean.pyRange (PastaLean.pyLen prices)).flatMap fun (i : Int) =>
+              (List.filter
+                    (fun (j : Int) =>
+                      ∀ k ∈ PastaLean.pyIter (PastaLean.pyRange (j +ₚ (1 : Int)) (i +ₚ (1 : Int))),
+                        prices⦋k -ₚ (1 : Int)⦌ -ₚ prices⦋k⦌ = (1 : Int))
+                    (PastaLean.pyRange (PastaLean.pyLen prices) i)).map
+                fun (j : Int) => (1 : Int))⌝⦄ :=
   by
   mvcgen [getDescentPeriods, PastaLean.pyRange_forIn, PastaLean.pyRange_forIn_start]
-  taste?
+  simp_all (config := { zetaDelta := true }) [taste_ingr]; all_goals sorry
   all_goals sorry
 
 theorem getDescentPeriods_correct :
     ∀ (prices : List Int),
-      let ans := (getDescentPeriods prices).run;
-      ans ≥ (0 : Int) :=
+      PastaLean.pyLen prices ≥ (1 : Int) →
+        let ans := (getDescentPeriods prices).run;
+        ans =
+          PastaLean.pySum
+            ((PastaLean.pyRange (PastaLean.pyLen prices)).flatMap fun (i : Int) =>
+              (List.filter
+                    (fun (j : Int) =>
+                      ∀ k ∈ PastaLean.pyIter (PastaLean.pyRange (j +ₚ (1 : Int)) (i +ₚ (1 : Int))),
+                        prices⦋k -ₚ (1 : Int)⦌ -ₚ prices⦋k⦌ = (1 : Int))
+                    (PastaLean.pyRange (PastaLean.pyLen prices) i)).map
+                fun (j : Int) => (1 : Int)) :=
   by
-  intro prices
-  exact getDescentPeriods_spec True.intro
+  intro prices hpre
+  exact getDescentPeriods_spec hpre
 
 def getDescentPeriods'rn := fun (prices : List Int) ↦
   Id.run
     (do
-      -- No external precondition needed
-      -- We'll prove safety of all indexing and nonnegativity of the result
+      let _ := Libraries.passta.pyPassRequires (decide (PastaLean.pyLen prices ≥ (1 : Int)))
+      -- A smooth descent period is a contiguous subarray where each step drops by exactly 1
+      -- (a single day always counts). The result is the number of such subarrays.
       let mut ans : Int := (0 : Int)
       let mut i : Int := (0 : Int)
       let mut n : Int := PastaLean.pyLen prices
-      -- outer loop: scan start of each descent segment
       while (i < n) do
         let _ := Libraries.passta.pyPassInvariant (decide ((0 : Int) ≤ i))
         let _ := Libraries.passta.pyPassInvariant (decide (i ≤ n))
         let _ := Libraries.passta.pyPassInvariant (decide (ans ≥ (0 : Int)))
         let _ := Libraries.passta.pyPassDecreases (n -ₚ i)
-        -- inner loop: extend the descent run as long as each step drops by exactly 1
         let mut j : Int := i +ₚ (1 : Int)
         while (decide (j < n) && prices⦋j -ₚ (1 : Int)⦌ -ₚ prices⦋j⦌ == (1 : Int)) do
           let _ := Libraries.passta.pyPassInvariant (decide ((0 : Int) ≤ j))
           let _ := Libraries.passta.pyPassInvariant (decide (j ≤ n))
           let _ := Libraries.passta.pyPassDecreases (n -ₚ j)
           j := j +ₚ (1 : Int)
-        -- at least the 1-day segment
         let mut cnt : Int := j -ₚ i
         let _ := Libraries.passta.pyPassAssert (decide (cnt ≥ (1 : Int)))
-        -- add number of sub-periods in this descent: 1 + 2 + ... + cnt
         ans := ans +ₚ PastaLean.pyFloorDiv (((1 : Int) +ₚ cnt) *ₚ cnt) (2 : Int)
         i := j
       return ans)
