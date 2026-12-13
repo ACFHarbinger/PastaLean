@@ -15,8 +15,21 @@ from string import *
 from operator import *
 from math import *
 
+def _min_digit_split_sum(num: int) -> int:
+    """Min sum of two integers that together use each of num's four digits (leading zeros allowed)."""
+    return min(
+        min(int("".join(p[:k])) + int("".join(p[k:])) for k in range(1, 4))
+        for p in permutations(str(num), 4)
+    )
+
+
 def minimumSum(num: int) -> int:
-    Requires(1000 <= num and num <= 9999)
+    num_0 = num
+    Requires(1000 <= num)
+    Requires(num <= 9999)
+    # THE POINT: Result is the min sum of two integers whose digits together
+    # are a permutation of num's four digits (leading zeros allowed).
+    Ensures(Result() == _min_digit_split_sum(num_0))
     nums = []
     while num:
         Invariant(num >= 0)
