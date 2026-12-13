@@ -9,6 +9,7 @@ import Libraries.numpy.LinalgCholesky
 import Libraries.numpy.LinalgQR
 import Libraries.numpy.LinalgEigh
 import Libraries.numpy.LinalgSvd
+import Libraries.numpy.LinalgSolve
 
 namespace Libraries.numpy
 

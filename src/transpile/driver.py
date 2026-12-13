@@ -201,10 +201,11 @@ def _crossfile_import_lines(body):
     """Build the Lean `import` lines for non-library cross-file imports.
 
     Library imports (`math`, `numpy`, ...) are handled by symbol mapping and skipped here.
-    Both `import a.b` and `from a.b import f, g` become `import A.B`: a translated module
-    emits its definitions at the top level (not inside a per-file namespace), and Lean
-    makes a module's top-level definitions globally available after `import` — so no `open`
-    is needed and the imported names are already unqualified, matching Python's
+    Both `import a.b` and `from a.b import f, g` become `import A.B`. Every translated
+    module wraps its defs in `namespace PastaLean.User.Root` (Mathlib names like `normalize`
+    / `det` would otherwise collide at `_root_`, including in libraries with no `main`).
+    After `import A.B`, those defs are `PastaLean.User.Root.f`; the importer then enters
+    the same namespace, so the names are unqualified again — matching Python's
     `from ... import`. Private (`_`-prefixed) definitions stay non-importable.
 
     Imports must appear at the very top of a Lean file, so these lines are assembled into
@@ -2749,12 +2750,12 @@ def translate_to_lean(source_code, target="term", filepath = None, imports_add =
                     "",
                     f"set_option maxHeartbeats {heartbeats}",
                     "",
-                    # User code lives in a dedicated namespace so a `def compare`/`def unique` resolves
-                    # to the user's own definition (namespace precedence) instead of clashing with the
-                    # Lean/Mathlib global of the same name — replacing the old `_root_`-qualification.
-                    # `Root` is the placeholder for a single file; multi-file conversion uses
-                    # `PastaLean.User.<Dir>.<File>`. PastaBench renames this placeholder to its
-                    # per-problem namespace (no nesting).
+                    # User code lives in `PastaLean.User.Root` so a `def normalize`/`def det` (Mathlib
+                    # names) and `def compare`/`def unique` resolve to the user's own definition instead
+                    # of clashing at `_root_`. Programs with `main` and libraries without one share this
+                    # namespace: a cross-file `import Other` then sees `PastaLean.User.Root.f` while the
+                    # importer is in the same namespace, so `from other import f` stays unqualified.
+                    # PastaBench renames the placeholder to its per-problem namespace (no nesting).
                     "namespace PastaLean.User.Root",
                     "\n",
                 ]

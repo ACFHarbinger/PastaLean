@@ -65,7 +65,12 @@ where
               | some g => if g < caps'.size then caps'.set! g (some (i, j)) else caps'
               | none => caps'
             k j caps''
-    | .rep inner lo hi greedy => rep ctx inner lo hi greedy 0 i caps k
+    | .atomic alts =>
+        -- First success of the group (internal backtracking allowed), then `k` cannot retry it.
+        match alts.findSome? (fun alt => matchSeq ctx alt i caps fun j c => some (j, c)) with
+        | some (j, caps') => k j caps'
+        | none => none
+    | .rep inner lo hi kind => rep ctx inner lo hi kind 0 i caps k
     | .look false neg alts =>
         let r := matchNode ctx (.group none alts) i caps fun j c => some (j, c)
         match r, neg with
@@ -80,17 +85,30 @@ where
         | some (_, caps'), false => k i caps'
         | none, true => k i caps
         | _, _ => none
-  rep (ctx : MCtx) (inner : Node) (lo : Nat) (hi : Option Nat) (greedy : Bool) (count i : Nat)
+  rep (ctx : MCtx) (inner : Node) (lo : Nat) (hi : Option Nat) (kind : RepKind) (count i : Nat)
       (caps : Caps) (k : Nat → Caps → Option (Nat × Caps)) : Option (Nat × Caps) :=
     let canMore : Bool := match hi with | some h => decide (count < h) | none => true
     let more : Unit → Option (Nat × Caps) := fun _ =>
       if canMore then
         matchNode ctx inner i caps fun j caps' =>
           -- an empty iteration ends the repetition (keeping its captures, as Python's engine does)
-          if j == i then k j caps' else rep ctx inner lo hi greedy (count + 1) j caps' k
+          if j == i then k j caps' else rep ctx inner lo hi kind (count + 1) j caps' k
       else none
-    if count < lo then more ()
-    else if greedy then (more ()).orElse fun _ => k i caps
+    -- Possessive: take the greedy maximum, then only continue from there (no giving back).
+    let rec takeMax (count i : Nat) (caps : Caps) : Nat × Nat × Caps :=
+      let more? := match hi with | some h => decide (count < h) | none => true
+      if more? then
+        match matchNode ctx inner i caps fun j c => some (j, c) with
+        | some (j, caps') =>
+            if j == i then (count, j, caps')
+            else takeMax (count + 1) j caps'
+        | none => (count, i, caps)
+      else (count, i, caps)
+    if kind == .possessive then
+      let (n, j, caps') := takeMax count i caps
+      if n < lo then none else k j caps'
+    else if count < lo then more ()
+    else if kind == .greedy then (more ()).orElse fun _ => k i caps
     else (k i caps).orElse fun _ => more ()
 
 def runAt (p : Pattern) (s : Array Char) (start : Nat) (full : Bool) : Option (Nat × Caps) :=

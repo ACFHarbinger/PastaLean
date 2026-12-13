@@ -18,6 +18,7 @@ from math import *
 
 def minPartitions(n: str) -> int:
     Requires(len(n) > 0)
+    Requires(n.isdigit())
     # The result is the maximum digit in the decimal string n
     Ensures(Result() == int(max(n)))
     return int(max(n))

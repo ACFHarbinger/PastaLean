@@ -77,7 +77,10 @@ instance {α : Type} : PyModifyItem (List (Option α)) Int (Option α) where
     else xs.set t.toNat (g (xs.getD t.toNat default))
 
 instance {κ ν : Type} [BEq κ] [Hashable κ] [Inhabited ν] : PyModifyItem (Std.HashMap κ ν) κ ν where
-  modifyItem m k g := m.insert k (g (m.getD k default))
+  modifyItem m k g :=
+    match m.get? k with
+    | some v => m.insert k (g v)
+    | none => PastaLean.pyPanic "KeyError"
 
 /--
 Typeclass for Python-style item deletion, `del container[index]`.
@@ -95,15 +98,17 @@ def pyDelItem {α ι : Type} [PyDelItem α ι] (c : α) (i : ι) : α :=
   PyDelItem.delItem c i
 
 /-- `del xs[i]` removes the element at `i` (Python negative-index semantics); an out-of-range
-index leaves the list unchanged. -/
+index is an `IndexError`. -/
 instance {β : Type} : PyDelItem (List β) Int where
   delItem xs idx :=
     let len := xs.length
     let trueIdx := if idx < 0 then (len : Int) + idx else idx
-    if 0 ≤ trueIdx && trueIdx < len then xs.eraseIdx trueIdx.toNat else xs
+    if 0 ≤ trueIdx && trueIdx < len then xs.eraseIdx trueIdx.toNat
+    else PastaLean.pyPanic "IndexError: list assignment index out of range"
 
-/-- `del d[k]` removes the key from a dictionary. -/
+/-- `del d[k]` removes the key from a dictionary; a missing key is a `KeyError`. -/
 instance {κ ν : Type} [BEq κ] [Hashable κ] : PyDelItem (Std.HashMap κ ν) κ where
-  delItem m k := m.erase k
+  delItem m k :=
+    if m.contains k then m.erase k else PastaLean.pyPanic "KeyError"
 
 end PastaLean

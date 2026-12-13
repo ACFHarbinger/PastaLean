@@ -13,7 +13,7 @@ partial def collectFnParams (json : Json) : Std.HashMap String (Array PyType) :=
   let here : Option (String × Array PyType) := do
     guard (nodeTypeOf json == some "FunctionDef")
     let nm ← (json.getObjValAs? String "name").toOption
-    let args ← ((json.getObjVal? "args").toOption).bind (fun a => (a.getObjValAs? (Array Json) "args").toOption)
+    let args := allArgNodes json
     let ptys := args.map fun a => match getField a "annotation" with
       | some ann => if ann.isNull then PyType.unknown else ofAnnotation ann
       | none => PyType.unknown
@@ -32,7 +32,7 @@ def nestedParamSig (fn : Json) : Array PyType :=
   let body := (fn.getObjValAs? (Array Json) "body").toOption.getD #[]
   let fnP := collectFnParams fn
   let known := paramSeed fn
-  let args := (((fn.getObjVal? "args").toOption).bind (·.getObjValAs? (Array Json) "args" |>.toOption)).getD #[]
+  let args := allArgNodes fn
   args.map fun a =>
     match getField a "annotation" with
     | some ann => if ann.isNull

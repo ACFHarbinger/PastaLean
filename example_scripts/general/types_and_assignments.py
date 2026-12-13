@@ -150,3 +150,13 @@ def reassign_type_change_still_ok():
     m = "1"
     m = int(m)
     return m ** 2
+
+
+def tuple_unpack_slice_then_int(date: str) -> int:
+    # ValidDate shape: unpack string slices, then rebind two of them through `int`. SSA must version
+    # `m`/`d` so `.isdigit()` sees `str` and the later arithmetic sees `int` (not a joined `PyAny`).
+    m, d, y = date[:2], date[3:5], date[6:]
+    if not m.isdigit() or not d.isdigit() or not y.isdigit():
+        return 0
+    m, d = int(m), int(d)
+    return m + d + len(y)

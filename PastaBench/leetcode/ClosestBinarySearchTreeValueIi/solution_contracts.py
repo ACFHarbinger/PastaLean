@@ -21,10 +21,30 @@ class TreeNode:
         self.left = left
         self.right = right
 
+
+def _is_bst(node) -> bool:
+    vals: List[int] = []
+    def inorder(n):
+        if n is None:
+            return
+        inorder(n.left)
+        vals.append(n.val)
+        inorder(n.right)
+    inorder(node)
+    return all(vals[i] < vals[i + 1] for i in range(len(vals) - 1))
+
+
+def _tree_size(node) -> int:
+    if node is None:
+        return 0
+    return 1 + _tree_size(node.left) + _tree_size(node.right)
+
+
 def closestKValues(root: TreeNode, target: float, k: int) -> List[int]:
-    # This function is correct only for a non-empty tree if k > 0.
-    # It will raise an IndexError for k=0 on a non-empty tree.
-    Requires(k >= 0 and (root is None or k > 0))
+    Requires(root is not None)
+    Requires(k >= 1)
+    Requires(k <= _tree_size(root))
+    Requires(_is_bst(root))
 
     # The function is intended to be called on a Binary Search Tree.
     # A key property of the in-order traversal used is that it visits nodes

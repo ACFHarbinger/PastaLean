@@ -209,6 +209,16 @@ def datetime.utcoffset := fun (self : datetime) ↦
 
 attribute [simp, taste_ingr] datetime.utcoffset
 
+def datetime.tzname := fun (self : datetime) ↦
+  (show Option String from
+    Id.run
+      (do
+        if let some tz := self._tzinfo then
+          return some tz.tzname
+        return Option.none))
+
+attribute [simp, taste_ingr] datetime.tzname
+
 def datetime.toordinal := fun (self : datetime) ↦ _ymd2ord self._year self._month self._day
 
 attribute [simp, taste_ingr] datetime.toordinal
@@ -221,6 +231,41 @@ def datetime.isoweekday := fun (self : datetime) ↦
   if PastaLean.pyTruthy (self.toordinal %ₚ (7 : Int)) then self.toordinal %ₚ (7 : Int) else (7 : Int)
 
 attribute [simp, taste_ingr] datetime.isoweekday
+
+def datetime.isocalendar := fun (self : datetime) ↦
+  let p := _isocalendar_parts self._year self._month self._day
+  IsoCalendarDate.mk (Prod.fst p) (Prod.fst (Prod.snd p)) (Prod.snd (Prod.snd p))
+
+attribute [simp, taste_ingr] datetime.isocalendar
+
+def datetime.fromisocalendar (year : Int) (week : Int) (day : Int) : PastaLean.ProofMode.PyProofM datetime := do
+  match _isoweek_to_gregorian year week day with
+  | .error msg => throw (PastaLean.PyException.Raise "ValueError" msg)
+  | .ok ymd => datetime.new (Prod.fst ymd) (Prod.fst (Prod.snd ymd)) (Prod.snd (Prod.snd ymd))
+
+def datetime.fromtimestamp (timestamp : Float) (tz : Option timezone := Option.none) :
+    PastaLean.ProofMode.PyProofM datetime := do
+  let p := _split_timestamp timestamp
+  let utc_us := unixEpochUs +ₚ Prod.fst p *ₚ (1000000 : Int) +ₚ Prod.snd p
+  if let some tz := tz then
+    datetime._from_us (utc_us +ₚ tz.utcoffset._to_microseconds) tz
+  else
+    datetime._from_us (utc_us +ₚ localOffsetUs) Option.none
+
+def datetime.utcfromtimestamp (t : Float) : PastaLean.ProofMode.PyProofM datetime := do
+  let p := _split_timestamp t
+  datetime._from_us (unixEpochUs +ₚ Prod.fst p *ₚ (1000000 : Int) +ₚ Prod.snd p) Option.none
+
+def datetime.strptime (date_string : String) (fmt : String) : PastaLean.ProofMode.PyProofM datetime := do
+  let r ← _strptime date_string fmt
+  let tz : Option timezone ←
+    match r.gmtoff with
+    | none => pure Option.none
+    | some us =>
+      let td := timedelta.ofParts (0 : Int) (0 : Int) us
+      let z ← if r.tzname ≠ "" then timezone.new td r.tzname else timezone.new td
+      pure (some z)
+  datetime.new r.year r.month r.day r.hour r.minute r.second r.microsecond tz
 
 def datetime._local_us := fun (self : datetime) ↦
   let secs :=
@@ -265,8 +310,10 @@ attribute [simp] datetime.isoformat
 
 def datetime.strftime := fun (self : datetime) ↦ fun (fmt : String) ↦
   let yday := (self.toordinal -ₚ _ymd2ord self._year (1 : Int) (1 : Int) +ₚ (1 : Int) : Int)
+  let zstr := match self.utcoffset with | none => "" | some o => _format_offset o ""
+  let Zstr := match self.tzname with | none => "" | some n => n
   _strftime fmt self._year self._month self._day self._hour self._minute self._second self._microsecond self.weekday
-    yday
+    yday zstr Zstr
 
 attribute [simp, taste_ingr] datetime.strftime
 
@@ -568,12 +615,53 @@ def datetime'rn.utcoffset := fun (self : datetime'rn) ↦
           return p'_ret_1
         return Option.none))
 
+def datetime'rn.tzname := fun (self : datetime'rn) ↦
+  (show Option String from
+    Id.run
+      (do
+        if let some tz := self._tzinfo then
+          return some tz.tzname
+        return Option.none))
+
 def datetime'rn.toordinal := fun (self : datetime'rn) ↦ _ymd2ord'rn self._year self._month self._day
 
 def datetime'rn.weekday := fun (self : datetime'rn) ↦ (self.toordinal +ₚ (6 : Int)) %ₚ (7 : Int)
 
 def datetime'rn.isoweekday := fun (self : datetime'rn) ↦
   if PastaLean.pyTruthy (self.toordinal %ₚ (7 : Int)) then self.toordinal %ₚ (7 : Int) else (7 : Int)
+
+def datetime'rn.isocalendar := fun (self : datetime'rn) ↦
+  let p := _isocalendar_parts self._year self._month self._day
+  IsoCalendarDate.mk (Prod.fst p) (Prod.fst (Prod.snd p)) (Prod.snd (Prod.snd p))
+
+def datetime'rn.fromisocalendar (year : Int) (week : Int) (day : Int) : PastaLean.PyExcept datetime'rn := do
+  match _isoweek_to_gregorian year week day with
+  | .error msg => throw (PastaLean.PyException.Raise "ValueError" msg)
+  | .ok ymd => datetime'rn.new (Prod.fst ymd) (Prod.fst (Prod.snd ymd)) (Prod.snd (Prod.snd ymd))
+
+def datetime'rn.fromtimestamp (timestamp : Float) (tz : Option timezone'rn := Option.none) :
+    PastaLean.PyExcept datetime'rn := do
+  let p := _split_timestamp timestamp
+  let utc_us := unixEpochUs +ₚ Prod.fst p *ₚ (1000000 : Int) +ₚ Prod.snd p
+  if let some tz := tz then
+    datetime'rn._from_us (utc_us +ₚ tz.utcoffset._to_microseconds) tz
+  else
+    datetime'rn._from_us (utc_us +ₚ ((← _now_local_us'rn) -ₚ (← _now_utc_us'rn))) Option.none
+
+def datetime'rn.utcfromtimestamp (t : Float) : PastaLean.PyExcept datetime'rn := do
+  let p := _split_timestamp t
+  datetime'rn._from_us (unixEpochUs +ₚ Prod.fst p *ₚ (1000000 : Int) +ₚ Prod.snd p) Option.none
+
+def datetime'rn.strptime (date_string : String) (fmt : String) : PastaLean.PyExcept datetime'rn := do
+  let r ← _strptime'rn date_string fmt
+  let tz : Option timezone'rn ←
+    match r.gmtoff with
+    | none => pure Option.none
+    | some us =>
+      let td := timedelta'rn.ofParts (0 : Int) (0 : Int) us
+      let z ← if r.tzname != "" then timezone'rn.new td r.tzname else timezone'rn.new td
+      pure (some z)
+  datetime'rn.new r.year r.month r.day r.hour r.minute r.second r.microsecond tz
 
 def datetime'rn._local_us := fun (self : datetime'rn) ↦
   let secs :=
@@ -612,8 +700,10 @@ def datetime'rn.isoformat (self : datetime'rn) (sep : String := "T") (timespec :
 
 def datetime'rn.strftime := fun (self : datetime'rn) ↦ fun (fmt : String) ↦
   let yday := (self.toordinal -ₚ _ymd2ord'rn self._year (1 : Int) (1 : Int) +ₚ (1 : Int) : Int)
+  let zstr := match self.utcoffset with | none => "" | some o => _format_offset'rn o ""
+  let Zstr := match self.tzname with | none => "" | some n => n
   _strftime'rn fmt self._year self._month self._day self._hour self._minute self._second self._microsecond self.weekday
-    yday
+    yday zstr Zstr
 
 def datetime'rn.replace (self : datetime'rn) (year : Int := -(1 : Int)) (month : Int := -(1 : Int))
     (day : Int := -(1 : Int)) (hour : Int := -(1 : Int)) (minute : Int := -(1 : Int)) (second : Int := -(1 : Int))

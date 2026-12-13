@@ -256,8 +256,8 @@ def _match_number'rn := fun (s : String) ↦ fun (idx : Int) ↦
       return p'_ret_1)
 
 mutual
-  partial def scan_once : String → Int → PastaLean.ProofMode.PyProofM (PyAny × Int) := fun (s : String) ↦
-    fun (idx : Int) ↦
+  partial def scan_once : String → Int → DecodeHooks → PastaLean.ProofMode.PyProofM (PyAny × Int) := fun (s : String) ↦
+    fun (idx : Int) ↦ fun (hooks : DecodeHooks) ↦
     ((do
         if h_1 : idx ≥ PastaLean.pyLen s then 
           throw (PastaLean.PyException.Raise "JSONDecodeError" (ToString.toString (_errmsg "Expecting value" s idx)))
@@ -269,12 +269,12 @@ mutual
           return p'_ret_1
         if h_3 : nextchar = "{" then 
           let p'_ret_1 :=
-            match (← parse_object s (idx +ₚ (1 : Int))) with
+            match (← parse_object s (idx +ₚ (1 : Int)) hooks) with
             | (p'_part_1, p'_part_2) => ((p'_part_1 : PastaLean.PyAny), p'_part_2)
           return p'_ret_1
         if h_4 : nextchar = "[" then 
           let p'_ret_1 :=
-            match (← parse_array s (idx +ₚ (1 : Int))) with
+            match (← parse_array s (idx +ₚ (1 : Int)) hooks) with
             | (p'_part_1, p'_part_2) => ((p'_part_1 : PastaLean.PyAny), p'_part_2)
           return p'_ret_1
         if h_5 : nextchar = "n" ∧ PastaLean.pySlice s (some idx) (some (idx +ₚ (4 : Int))) none = "null" then 
@@ -295,8 +295,8 @@ mutual
           return p'_ret_1
         throw (PastaLean.PyException.Raise "JSONDecodeError" (ToString.toString (_errmsg "Expecting value" s idx)))) :
       PastaLean.ProofMode.PyProofM _)
-  partial def parse_object : String → Int → PastaLean.ProofMode.PyProofM (PyAny × Int) := fun (s : String) ↦
-    fun («end» : Int) ↦
+  partial def parse_object : String → Int → DecodeHooks → PastaLean.ProofMode.PyProofM (PyAny × Int) := fun (s : String) ↦
+    fun («end» : Int) ↦ fun (hooks : DecodeHooks) ↦
     ((do
         let mut «end» := «end»
         let mut pairs : PyAny := PastaLean.PyAny.dict []
@@ -306,7 +306,7 @@ mutual
             «end» := _skip_ws s «end»
             nextchar := PastaLean.pySlice s (some «end») (some («end» +ₚ (1 : Int))) none
           if h_3 : nextchar = "}" then 
-            let p'_ret_1 := ((pairs : PastaLean.PyAny), «end» +ₚ (1 : Int))
+            let p'_ret_1 := ((hooks.apply pairs : PastaLean.PyAny), «end» +ₚ (1 : Int))
             return p'_ret_1
           else
             if h_4 : nextchar ≠ "\"" then 
@@ -326,7 +326,7 @@ mutual
                   (PastaLean.PyException.Raise "JSONDecodeError"
                     (ToString.toString (_errmsg "Expecting ':' delimiter" s «end»)))
           «end» := _skip_ws s («end» +ₚ (1 : Int))
-          let p'_unpack_value_2 ← scan_once s «end»
+          let p'_unpack_value_2 ← scan_once s «end» hooks
           let p'_unpack_pair_2 := p'_unpack_value_2
           let mut value : PyAny := Prod.fst p'_unpack_pair_2
           «end» := Prod.snd p'_unpack_pair_2
@@ -354,11 +354,11 @@ mutual
                 (PastaLean.PyException.Raise "JSONDecodeError"
                   (ToString.toString
                     (_errmsg "Expecting property name enclosed in double quotes" s («end» -ₚ (1 : Int)))))
-        let p'_ret_1 := ((pairs : PastaLean.PyAny), «end»)
+        let p'_ret_1 := ((hooks.apply pairs : PastaLean.PyAny), «end»)
         return p'_ret_1) :
       PastaLean.ProofMode.PyProofM _)
-  partial def parse_array : String → Int → PastaLean.ProofMode.PyProofM (PyAny × Int) := fun (s : String) ↦
-    fun («end» : Int) ↦
+  partial def parse_array : String → Int → DecodeHooks → PastaLean.ProofMode.PyProofM (PyAny × Int) := fun (s : String) ↦
+    fun («end» : Int) ↦ fun (hooks : DecodeHooks) ↦
     ((do
         let mut «end» := «end»
         let mut values : List PyAny := ([] : List PastaLean.PyAny)
@@ -367,7 +367,7 @@ mutual
           let p'_ret_1 := ((values : PastaLean.PyAny), «end» +ₚ (1 : Int))
           return p'_ret_1
         while (Bool.true) do
-          let p'_unpack_value_1 ← scan_once s «end»
+          let p'_unpack_value_1 ← scan_once s «end» hooks
           let p'_unpack_pair_1 := p'_unpack_value_1
           let mut value : PyAny := Prod.fst p'_unpack_pair_1
           «end» := Prod.snd p'_unpack_pair_1
@@ -394,7 +394,7 @@ mutual
 end
 
 mutual
-  partial def scan_once'rn : String → Int → PastaLean.PyExcept (PyAny × Int) := fun (s : String) ↦ fun (idx : Int) ↦
+  partial def scan_once'rn : String → Int → DecodeHooks → PastaLean.PyExcept (PyAny × Int) := fun (s : String) ↦ fun (idx : Int) ↦ fun (hooks : DecodeHooks) ↦
     ((do
         if h_1 : idx ≥ PastaLean.pyLen s then 
           throw (PastaLean.PyException.Raise "JSONDecodeError" (ToString.toString (_errmsg'rn "Expecting value" s idx)))
@@ -406,12 +406,12 @@ mutual
           return p'_ret_1
         if h_3 : nextchar == "{" then 
           let p'_ret_1 :=
-            match (← parse_object'rn s (idx +ₚ (1 : Int))) with
+            match (← parse_object'rn s (idx +ₚ (1 : Int)) hooks) with
             | (p'_part_1, p'_part_2) => ((p'_part_1 : PastaLean.PyAny), p'_part_2)
           return p'_ret_1
         if h_4 : nextchar == "[" then 
           let p'_ret_1 :=
-            match (← parse_array'rn s (idx +ₚ (1 : Int))) with
+            match (← parse_array'rn s (idx +ₚ (1 : Int)) hooks) with
             | (p'_part_1, p'_part_2) => ((p'_part_1 : PastaLean.PyAny), p'_part_2)
           return p'_ret_1
         if h_5 : nextchar == "n" && PastaLean.pySlice s (some idx) (some (idx +ₚ (4 : Int))) none == "null" then 
@@ -432,8 +432,8 @@ mutual
           return p'_ret_1
         throw (PastaLean.PyException.Raise "JSONDecodeError" (ToString.toString (_errmsg'rn "Expecting value" s idx)))) :
       PastaLean.PyExcept _)
-  partial def parse_object'rn : String → Int → PastaLean.PyExcept (PyAny × Int) := fun (s : String) ↦
-    fun («end» : Int) ↦
+  partial def parse_object'rn : String → Int → DecodeHooks → PastaLean.PyExcept (PyAny × Int) := fun (s : String) ↦
+    fun («end» : Int) ↦ fun (hooks : DecodeHooks) ↦
     ((do
         let mut «end» := «end»
         let mut pairs : PyAny := PastaLean.PyAny.dict []
@@ -443,7 +443,7 @@ mutual
             «end» := _skip_ws'rn s «end»
             nextchar := PastaLean.pySlice s (some «end») (some («end» +ₚ (1 : Int))) none
           if h_3 : nextchar == "}" then 
-            let p'_ret_1 := ((pairs : PastaLean.PyAny), «end» +ₚ (1 : Int))
+            let p'_ret_1 := ((hooks.apply pairs : PastaLean.PyAny), «end» +ₚ (1 : Int))
             return p'_ret_1
           else
             if h_4 : nextchar != "\"" then 
@@ -463,7 +463,7 @@ mutual
                   (PastaLean.PyException.Raise "JSONDecodeError"
                     (ToString.toString (_errmsg'rn "Expecting ':' delimiter" s «end»)))
           «end» := _skip_ws'rn s («end» +ₚ (1 : Int))
-          let p'_unpack_value_2 ← scan_once'rn s «end»
+          let p'_unpack_value_2 ← scan_once'rn s «end» hooks
           let p'_unpack_pair_2 := p'_unpack_value_2
           let mut value : PyAny := Prod.fst p'_unpack_pair_2
           «end» := Prod.snd p'_unpack_pair_2
@@ -491,10 +491,10 @@ mutual
                 (PastaLean.PyException.Raise "JSONDecodeError"
                   (ToString.toString
                     (_errmsg'rn "Expecting property name enclosed in double quotes" s («end» -ₚ (1 : Int)))))
-        let p'_ret_1 := ((pairs : PastaLean.PyAny), «end»)
+        let p'_ret_1 := ((hooks.apply pairs : PastaLean.PyAny), «end»)
         return p'_ret_1) :
       PastaLean.PyExcept _)
-  partial def parse_array'rn : String → Int → PastaLean.PyExcept (PyAny × Int) := fun (s : String) ↦ fun («end» : Int) ↦
+  partial def parse_array'rn : String → Int → DecodeHooks → PastaLean.PyExcept (PyAny × Int) := fun (s : String) ↦ fun («end» : Int) ↦ fun (hooks : DecodeHooks) ↦
     ((do
         let mut «end» := «end»
         let mut values : List PyAny := ([] : List PastaLean.PyAny)
@@ -503,7 +503,7 @@ mutual
           let p'_ret_1 := ((values : PastaLean.PyAny), «end» +ₚ (1 : Int))
           return p'_ret_1
         while (Bool.true) do
-          let p'_unpack_value_1 ← scan_once'rn s «end»
+          let p'_unpack_value_1 ← scan_once'rn s «end» hooks
           let p'_unpack_pair_1 := p'_unpack_value_1
           let mut value : PyAny := Prod.fst p'_unpack_pair_1
           «end» := Prod.snd p'_unpack_pair_1
@@ -529,8 +529,11 @@ mutual
       PastaLean.PyExcept _)
 end
 
-def loads : String → PastaLean.ProofMode.PyProofM PastaLean.PyAny := fun (s : String) ↦ do
-  let p'_unpack_value_1 ← scan_once s (_skip_ws s (0 : Int))
+def loads (s : String) (object_hook : PastaLean.PyAny → PastaLean.PyAny := id)
+    (object_pairs_hook : Option (List (String × PastaLean.PyAny) → PastaLean.PyAny) := none) :
+    PastaLean.ProofMode.PyProofM PastaLean.PyAny := do
+  let hooks : DecodeHooks := { objectHook := object_hook, objectPairsHook := object_pairs_hook }
+  let p'_unpack_value_1 ← scan_once s (_skip_ws s (0 : Int)) hooks
   let p'_unpack_pair_1 := p'_unpack_value_1
   let mut obj : PyAny := Prod.fst p'_unpack_pair_1
   let mut «end» : Int := Prod.snd p'_unpack_pair_1
@@ -541,8 +544,11 @@ def loads : String → PastaLean.ProofMode.PyProofM PastaLean.PyAny := fun (s : 
 
 attribute [simp] loads
 
-def loads'rn : String → PastaLean.PyExcept PastaLean.PyAny := fun (s : String) ↦ do
-  let p'_unpack_value_1 ← scan_once'rn s (_skip_ws'rn s (0 : Int))
+def loads'rn (s : String) (object_hook : PastaLean.PyAny → PastaLean.PyAny := id)
+    (object_pairs_hook : Option (List (String × PastaLean.PyAny) → PastaLean.PyAny) := none) :
+    PastaLean.PyExcept PastaLean.PyAny := do
+  let hooks : DecodeHooks := { objectHook := object_hook, objectPairsHook := object_pairs_hook }
+  let p'_unpack_value_1 ← scan_once'rn s (_skip_ws'rn s (0 : Int)) hooks
   let p'_unpack_pair_1 := p'_unpack_value_1
   let mut obj : PyAny := Prod.fst p'_unpack_pair_1
   let mut «end» : Int := Prod.snd p'_unpack_pair_1

@@ -13,13 +13,14 @@ namespace Libraries.json
 /-!
 # Python's `json` module
 
-`loads` and `dumps` (`indent`, `sort_keys`, `separators`, `ensure_ascii`), with both twins: the provable
-definitions and their `'rn` runnable counterparts, which codegen picks per numeric mode. Derived from
-CPython 3.14 `Lib/json/decoder.py`, `scanner.py` and `encoder.py` (Copyright (c) 2001-2025 Python
-Software Foundation, PSF License Version 2), first translated from Python by PastaLean. Decode errors
-raise `JSONDecodeError` (a `ValueError`) with the message of CPython's C scanner. JSON objects are
-insertion-ordered `PyAny.dict`s; floats are exact rationals of their decimal text, so `NaN`/`Infinity`
-and out-of-range literals are rejected.
+`loads`/`load` and `dumps`/`dump` (`indent`, `sort_keys`, `separators`, `ensure_ascii`, `object_hook`,
+`object_pairs_hook`, `default`), with both twins: the provable definitions and their `'rn` runnable
+counterparts, which codegen picks per numeric mode. Derived from CPython 3.14 `Lib/json/decoder.py`,
+`scanner.py` and `encoder.py` (Copyright (c) 2001-2025 Python Software Foundation, PSF License Version
+2), first translated from Python by PastaLean. Decode errors raise `JSONDecodeError` (a `ValueError`)
+with the message of CPython's C scanner. JSON objects are insertion-ordered `PyAny.dict`s; a user dict
+literal passed to `dumps` is boxed as one so key order matches CPython. Floats are exact rationals of
+their decimal text, so `NaN`/`Infinity` and out-of-range literals are rejected. `cls` is not modelled.
 
 Laid out as CPython's package: `Errors` (positions and messages), `Decoder` (`decoder.py` with
 `scanner.py`, which recurse into each other and so share one `mutual` block), `Encoder`.
@@ -75,5 +76,20 @@ def _skip_ws'rn := fun (s : String) ↦ fun («end» : Int) ↦
       while (decide («end» < PastaLean.pyLen s) && PastaLean.pyContains WHITESPACE_STR s⦋«end»⦌) do
         «end» := «end» +ₚ (1 : Int)
       return «end»)
+
+/-- `object_hook` / `object_pairs_hook` for every decoded JSON object, including nested ones. -/
+structure DecodeHooks where
+  objectHook : PastaLean.PyAny → PastaLean.PyAny := id
+  objectPairsHook : Option (List (String × PastaLean.PyAny) → PastaLean.PyAny) := none
+
+def pyAnyDictPairs (o : PastaLean.PyAny) : List (String × PastaLean.PyAny) :=
+  match o with
+  | .dict kvs => kvs.filterMap fun (k, v) => match k with | .str s => some (s, v) | _ => none
+  | _ => []
+
+def DecodeHooks.apply (h : DecodeHooks) (obj : PastaLean.PyAny) : PastaLean.PyAny :=
+  match h.objectPairsHook with
+  | some f => f (pyAnyDictPairs obj)
+  | none => h.objectHook obj
 
 end Libraries.json

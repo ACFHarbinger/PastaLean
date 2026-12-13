@@ -138,8 +138,11 @@ partial def parseQuantifier (atom : Node) : PM Node := do
   match q? with
   | none => return atom
   | some (lo, hi) =>
-      let greedy ← if (← peek?) == some '?' then do advance; pure false else pure true
-      return .rep atom lo hi greedy
+      let kind ← match ← peek? with
+        | some '?' => advance; pure RepKind.lazy
+        | some '+' => advance; pure RepKind.possessive
+        | _ => pure RepKind.greedy
+      return .rep atom lo hi kind
 
 partial def parseAtom : PM Node := do
   let some c ← peek? | return patternError "unexpected end of pattern"
@@ -155,6 +158,13 @@ partial def parseAtom : PM Node := do
         advance
         match ← peek? with
         | some ':' => advance
+        | some '>' =>
+            -- `(?>…)` atomic group (non-capturing, no backtrack into the group)
+            advance
+            let alts ← parseAlts
+            if (← peek?) != some ')' then return patternError "missing ), unterminated subpattern"
+            advance
+            return .atomic alts
         | some '=' | some '!' =>
             let neg := (← peek?) == some '!'
             advance

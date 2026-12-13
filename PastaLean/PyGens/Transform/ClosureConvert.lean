@@ -123,8 +123,7 @@ def functionParamNames (fnJson : Json) : Array String := Id.run do
 /-- Each parameter of a `FunctionDef` with the type we can give it: its explicit annotation, else
 the `_ty` the inference pass stamped. `none` where neither exists. -/
 def functionParamTypedNames (fnJson : Json) : Array (String × Option Json) := Id.run do
-  let .ok args := fnJson.getObjVal? "args" | return #[]
-  let .ok argsArray := args.getObjValAs? (Array Json) "args" | return #[]
+  let argsArray := TypeInfer.allArgNodes fnJson
   return argsArray.foldl (fun acc arg =>
     match arg.getObjValAs? String "arg" with
     | .ok name =>
@@ -136,8 +135,7 @@ def functionParamTypedNames (fnJson : Json) : Array (String × Option Json) := I
 
 /-- `param name → annotation` for a `FunctionDef`, so a lifted capture keeps its type. -/
 def functionParamAnnotations (fnJson : Json) : Std.HashMap String Json := Id.run do
-  let .ok args := fnJson.getObjVal? "args" | return {}
-  let .ok argsArray := args.getObjValAs? (Array Json) "args" | return {}
+  let argsArray := TypeInfer.allArgNodes fnJson
   let mut m : Std.HashMap String Json := {}
   for arg in argsArray do
     if let .ok name := arg.getObjValAs? String "arg" then

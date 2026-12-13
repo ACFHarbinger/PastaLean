@@ -13,7 +13,7 @@ set_option maxHeartbeats 200000
 namespace PastaLean.User.Root
 
 -- `global` for a read-only module global: the declaration is a no-op and the name
--- resolves to the top-level def. (A `global` that *mutates* is a loud refusal.)
+-- resolves to the top-level def. (A `global` that *mutates* is threaded — see global_mutate.py.)
 def LIMIT :=
   (100 : Int)
 
@@ -65,5 +65,13 @@ def main''rn :=
       let _ ← pyPrintIO [pyPrintArg (scaled'rn (5 : Int))]
       let _ ← pyPrintIO [pyPrintArg (within'rn (50 : Int))]) :
     IO _)
+
+def main : IO Unit := do
+  let _ := main'
+  pure ()
+
+def main'rn : IO Unit := do
+  let _ := main''rn
+  pure ()
 
 end PastaLean.User.Root

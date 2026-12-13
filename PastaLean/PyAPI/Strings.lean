@@ -115,7 +115,10 @@ private partial def pyStrFormatGo (argv : Array String) : List Char → Nat → 
       let (i, next) := match idxStr.toNat? with
         | some k => (k, next)
         | none => (next, next + 1)
-      pyStrFormatGo argv rest next (acc ++ pyFmtApply spec (argv[i]?.getD ""))
+      if h : i < argv.size then
+        pyStrFormatGo argv rest next (acc ++ pyFmtApply spec argv[i])
+      else
+        pyPanic s!"IndexError: Replacement index {i} out of range for positional args tuple"
   | c :: rest, next, acc => pyStrFormatGo argv rest next (acc.push c)
 
 /-- Python `str.format`. Replaces each `{...}` placeholder with an (already-stringified) argument:

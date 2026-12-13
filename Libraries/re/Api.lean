@@ -68,9 +68,26 @@ def Match.text (m : Match) (n : Int) : String :=
   | some none => ""
   | none => pyPanic "IndexError: no such group"
 
-/-- `m.group(n)` (0: the whole match); `None` for a group that did not participate. -/
-def Match.group (m : Match) (n : Int := 0) : Group :=
-  match m.spans[n.toNat]? with
+/-- A `m.group(…)` key: a group number, or a `(?P<name>…)` name. -/
+inductive GroupKey where
+  | num (n : Int)
+  | name (s : String)
+  deriving Inhabited
+
+instance : Coe Int GroupKey := ⟨.num⟩
+instance : Coe Nat GroupKey := ⟨fun n => .num (Int.ofNat n)⟩
+instance : Coe String GroupKey := ⟨.name⟩
+
+def GroupKey.idx (m : Match) : GroupKey → Int
+  | .num n => n
+  | .name s =>
+      match m.groupNames.lookup s with
+      | some n => Int.ofNat n
+      | none => pyPanic s!"IndexError: no such group"
+
+/-- `m.group(n)` (0: the whole match) or `m.group("name")`; `None` for a group that did not participate. -/
+def Match.group (m : Match) (n : GroupKey := .num 0) : Group :=
+  match m.spans[(GroupKey.idx m n).toNat]? with
   | some (some (a, b)) => ⟨some (substr m.string a b)⟩
   | some none => ⟨none⟩
   | none => pyPanic "IndexError: no such group"
@@ -96,6 +113,53 @@ instance : PyGetItem Groups Int (Option String) := ⟨fun g i => pyListGetItem g
 def Match.groups (m : Match) : Groups :=
   { items := (List.range (m.spans.size - 1)).map fun i =>
       match m.spans[i + 1]? with | some (some (a, b)) => some (substr m.string a b) | _ => none }
+
+/-- `m.groupdict()`: named capturing groups in pattern order, `None` for one that did not participate. -/
+structure GroupDict where
+  items : List (String × Option String)
+  deriving Inhabited, BEq
+
+instance : PyPrintable GroupDict where
+  pyStringify d :=
+    let parts := d.items.map fun (k, v) =>
+      pyReprString k ++ ": " ++ match v with | some s => pyReprString s | none => "None"
+    "{" ++ ", ".intercalate parts ++ "}"
+
+instance : PyLen GroupDict := ⟨fun d => d.items.length⟩
+instance : PyTruthy GroupDict := ⟨fun d => !d.items.isEmpty⟩
+instance : PyIterable GroupDict String := ⟨fun d => d.items.map (·.1)⟩
+instance : PyGetItem GroupDict String (Option String) := ⟨fun d k =>
+  match d.items.find? (fun p => p.1 == k) with
+  | some (_, v) => v
+  | none => pyPanic s!"KeyError: {pyReprString k}"⟩
+
+def Match.groupdict (m : Match) : GroupDict :=
+  { items := m.groupNames.map fun (name, i) =>
+      (name, match m.spans[i]? with | some (some (a, b)) => some (substr m.string a b) | _ => none) }
+
+/-- `pattern.groups`: how many capturing groups the pattern has. -/
+def Pattern.groups (p : Pattern) : Int := Int.ofNat p.groupCount
+
+/-- `pattern.groupindex`: name → group number, in the order names appear in the pattern. -/
+structure GroupIndex where
+  items : List (String × Int)
+  deriving Inhabited, BEq
+
+instance : PyPrintable GroupIndex where
+  pyStringify g :=
+    let parts := g.items.map fun (k, v) => pyReprString k ++ ": " ++ toString v
+    "{" ++ ", ".intercalate parts ++ "}"
+
+instance : PyLen GroupIndex := ⟨fun g => g.items.length⟩
+instance : PyTruthy GroupIndex := ⟨fun g => !g.items.isEmpty⟩
+instance : PyIterable GroupIndex String := ⟨fun g => g.items.map (·.1)⟩
+instance : PyGetItem GroupIndex String Int := ⟨fun g k =>
+  match g.items.find? (fun p => p.1 == k) with
+  | some (_, v) => v
+  | none => pyPanic s!"KeyError: {pyReprString k}"⟩
+
+def Pattern.groupindex (p : Pattern) : GroupIndex :=
+  { items := p.groupNames.map fun (n, i) => (n, Int.ofNat i) }
 
 def Match.start (m : Match) (n : Int := 0) : Int :=
   match m.spans[n.toNat]? with | some (some (a, _)) => a | _ => -1
@@ -134,17 +198,31 @@ def expandRepl (m : Match) (repl : String) : String := Id.run do
     else out := out.push c; i := i + 1
   return out
 
-/-- `pattern.sub(repl, s, count=0)` with a string replacement (`\1`, `\g<name>`). -/
-def Pattern.sub (p : Pattern) (repl : String) (s : String) (count : Int := 0) : String := Id.run do
+/-- A `sub` replacement: a template string (`\1`, `\g<name>`) or a callable `Match → str`. -/
+class PyRepl (α : Type) where
+  apply : Match → α → String
+
+instance : PyRepl String := ⟨fun m r => expandRepl m r⟩
+instance : PyRepl (Match → String) := ⟨fun m f => f m⟩
+
+/-- `pattern.subn(repl, s, count=0)`: the substituted string and how many substitutions were made. -/
+def Pattern.subn {α : Type} [PyRepl α] (p : Pattern) (repl : α) (s : String) (count : Int := 0) : String × Int := Id.run do
   let ms := allMatches p s
   let ms := if count > 0 then ms.take count.toNat else ms
   let mut out := ""
   let mut last := 0
   for m in ms do
     let a := (m.start 0).toNat
-    out := out ++ substr s last a ++ expandRepl m repl
+    out := out ++ substr s last a ++ PyRepl.apply m repl
     last := (m.«end» 0).toNat
-  return out ++ substr s last s.length
+  return (out ++ substr s last s.length, Int.ofNat ms.length)
+
+/-- `pattern.sub(repl, s, count=0)` with a string replacement (`\1`, `\g<name>`) or a callable. -/
+def Pattern.sub {α : Type} [PyRepl α] (p : Pattern) (repl : α) (s : String) (count : Int := 0) : String :=
+  (Pattern.subn p repl s count).1
+
+/-- `pattern.finditer(s)`: the non-overlapping matches, left to right. -/
+def Pattern.finditer (p : Pattern) (s : String) : List Match := allMatches p s
 
 /-- `pattern.split(s, maxsplit=0)`: pieces between matches, with any groups interleaved. -/
 def Pattern.split (p : Pattern) (s : String) (maxsplit : Int := 0) : List String := Id.run do
@@ -163,8 +241,11 @@ def «match» (pattern s : String) (flags : Int := 0) : Option Match := (compile
 def fullmatch (pattern s : String) (flags : Int := 0) : Option Match := (compile pattern flags).fullmatch s
 def search (pattern s : String) (flags : Int := 0) : Option Match := (compile pattern flags).search s
 def findall (pattern s : String) (flags : Int := 0) : List Groups := (compile pattern flags).findall s
-def sub (pattern repl s : String) (count : Int := 0) (flags : Int := 0) : String :=
+def finditer (pattern s : String) (flags : Int := 0) : List Match := (compile pattern flags).finditer s
+def sub {α : Type} [PyRepl α] (pattern : String) (repl : α) (s : String) (count : Int := 0) (flags : Int := 0) : String :=
   (compile pattern flags).sub repl s count
+def subn {α : Type} [PyRepl α] (pattern : String) (repl : α) (s : String) (count : Int := 0) (flags : Int := 0) : String × Int :=
+  (compile pattern flags).subn repl s count
 def split (pattern s : String) (maxsplit : Int := 0) (flags : Int := 0) : List String :=
   (compile pattern flags).split s maxsplit
 def escape (s : String) : String :=
@@ -185,10 +266,12 @@ instance : PyBool Match := ⟨fun _ => true⟩
 
 /-- `m.group(…)` etc. on the `Optional[Match]` a match returns: Python raises `AttributeError` on
 `None`, so these unwrap (code calls them after testing the match). -/
-def _root_.Option.group (m : Option Match) (n : Int := 0) : Group :=
+def _root_.Option.group (m : Option Match) (n : GroupKey := .num 0) : Group :=
   match m with | some m => m.group n | none => pyPanic "AttributeError: 'NoneType' object has no attribute 'group'"
 def _root_.Option.groups (m : Option Match) : Groups :=
   match m with | some m => m.groups | none => pyPanic "AttributeError: 'NoneType' object has no attribute 'groups'"
+def _root_.Option.groupdict (m : Option Match) : GroupDict :=
+  match m with | some m => m.groupdict | none => pyPanic "AttributeError: 'NoneType' object has no attribute 'groupdict'"
 def _root_.Option.span (m : Option Match) (n : Int := 0) : Int × Int :=
   match m with | some m => m.span n | none => pyPanic "AttributeError: 'NoneType' object has no attribute 'span'"
 
