@@ -1,5 +1,6 @@
 import Lean
 import PastaLean.PyAPI.Sets
+import PastaLean.PyAPI.Operators
 import PastaLean.PyVerify.Refute.Arb
 
 /-!
@@ -150,6 +151,28 @@ def distInListInt (xs : List Int) (x : Int) : Dist :=
   if xs.contains x then (0, 1) else ((xs.map fun y => (x - y).natAbs).foldl min 1000000000 |>.max 1, 0)
 def distInListStr (xs : List String) (x : String) : Dist :=
   if xs.contains x then (0, 1) else ((xs.map (editDistance x)).foldl min 1000000000 |>.max 1, 0)
+
+/-- `k in d` for an int- or string-keyed map: distance to the nearest key. -/
+def distInHashMapInt {ν : Type} (m : Std.HashMap Int ν) (k : Int) : Dist :=
+  distInListInt m.keys k
+def distInHashMapStr {ν : Type} (m : Std.HashMap String ν) (k : String) : Dist :=
+  distInListStr m.keys k
+
+/-- `x in s` for a `PySet` of ints or strings. -/
+def distInSetInt (s : PastaLean.PySet Int) (x : Int) : Dist := distInListInt s.toList x
+def distInSetStr (s : PastaLean.PySet String) (x : String) : Dist := distInListStr s.toList x
+
+/-- `a % m == target`: circular distance on the residue; the nearest congruent `a` is logged so a
+splice can jump onto the residue class (`n % 997 == 13`). -/
+def distModEq (a m target : Int) : Dist :=
+  if m == 0 then distEqInt a target
+  else
+    let r := PastaLean.pyMod a m
+    let t := PastaLean.pyMod target m
+    let k := m.natAbs
+    let gap := (r - t).natAbs
+    let circ := min gap (k - min gap k)
+    withInts a (a - r + t) (if r == t then (0, 1) else (circ.max 1, 0))
 
 /-- Unknown shape: only whether the decision holds. -/
 def distBool (b : Bool) : Dist := if b then (0, 1) else (1, 0)

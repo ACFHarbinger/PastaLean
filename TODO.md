@@ -8,10 +8,13 @@ something is found to be missing.
 Roadmap (from the CrossHair / search-based testing / hybrid fuzzing research). Done: coverage-guided
 search over an instrumented copy (`Coverage.lean`, `Instrument.lean`, `PyArb.mutate`, branch distance +
 operand splicing), `partial def`s instrumented as unsafe copies (one mutual block), distances for floats,
-list `==`, set `==` and list membership, plateau solving (`solvePlateau`: the closest inputs to unreached
-branches keep their shape, `grind` solves their integer leaves), input-to-state splicing (operands filed
-per branch; new-coverage and closest-yet inputs queue splices, `CovState.pending`) and `taste?` proving
-obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Next:
+list `==`, set `==`, list/`HashMap`/`PySet` membership, `Nat.ble`/`Int.decLe`, `%` (`distModEq`), and
+`≠`; operand `let`-binding so a distance thunk does not re-evaluate the decision; guard-directed
+generation (`sorted`, ranges `a < x < b`, nonempty / `len ≥ n`, membership constants); plateau solving (`solvePlateau`: the
+closest inputs to unreached branches keep their shape, `grind` solves their integer leaves),
+input-to-state splicing (operands filed per branch; new-coverage and closest-yet inputs queue splices,
+`CovState.pending`) and `taste?` proving obligations no witness violates (`tasteProves`, also in
+`refute?`/`#refute`). Next:
 - **SMT step (`--smt`, `Refute/Smt.lean`, `docs/smt.md`)**: off by default. Keep one solver process
   alive per backend (`push`/`pop`) instead of a spawn per query (~80 ms of the ~90 ms median); translate
   `List Int` binders as SMT sequences (cvc5 `Seq`) so list-shaped obligations get models too; `str(n)` /
@@ -25,15 +28,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
   (`sorted(xs) == xs`, a `sum`) still has only the final comparison's distance.
 - **Structurally/well-founded recursive definitions** are still called uninstrumented (their compiled
   code is not in the environment); only `partial` ones are copied.
-- **Distances must not change the program's observable behaviour.** `a and b` / `a or b` distances now
-  short-circuit like the program, and errors a distance records are discarded; a distance over a
-  comparison whose operands are expensive (a library call) still re-evaluates them: cache the operands
-  the decision computed instead of recomputing them in the thunk.
 - **Choice-sequence shrinking and mutation** (Hypothesis/Zest): one representation for generate,
   mutate and shrink.
-- **Distances for more operators.** `≠` (`Ne`) had none, so every inequality was a blind search
-  (`n * n ≠ 1764`: 70k tests → 78 once added, with distance-scaled `PyArb.climb` moves). Check the other
-  decision shapes the same way: `Nat.ble`/`Int.decLe` forms, `%`, membership in a `Std.HashMap`/`PySet`.
 - **Mutation benchmark** (`PastaBench/pbt_bench/mutants.py`): the main measure from now on — kill rate
   over mutants whose contract a test input violates (55/57 at 80 problems × 2; was 58/58), and originals
   refuted (0/80, was 5/80). The two misses (`FindTriangularSumOfAnArray`, `MaskingPersonalInformation`)
@@ -59,7 +55,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Relational inputs.** Binders are drawn independently, except that a binder replays the previous
   one's random state a fifth of the time (equal values of one type), dates/timedeltas derive from
   constructor literals, and dict keys from pool strings. Still open: a list and a valid index into it,
-  a value derived from another by an operation (`b == a + 1`), relations across different types.
+  a value derived from another by an operation (`b == a + 1`), relations across different types,
+  `x in ys` when both are binders (membership constants in a guard are drawn already).
 - **Plausible coverage.** Plausible is the primary engine; obligations it cannot take (no runnable
   `Decidable`, no `PyArb` for a binder type) fall back to the enumeration/random search. Give every
   input type a `PyArb` (user classes get generated instances already; check `PyAny`, nested dicts,
@@ -71,9 +68,6 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **Stdin mode input generation** is still Python-side (`src/refute/stdin.py`); move it to Lean.
 - **`taste?` pre-check cost**: PALC went ~89 s → ~120 s with the grind pre-check (now ~117 s, with
   Plausible off in the pre-check); tune its budget.
-- **Guard-directed generation** beyond lengths: string/list lengths are drawn from pool integers
-  (`len(v) == 3`), but other guard shapes (`sorted`, ranges `a < x < b`, non-empty, membership) are
-  still left to chance; read them off the guard and generate inside them.
 - **`assert` in the runnable twin**: dropped, so `pastalean run` ignores a failing assert that CPython
   raises on. A pure runtime check is erased as dead code (`let _ := check x`), so it must travel as a
   value (`PyExcept`); refute does this only for the helpers its preconditions call (`_asserts_raise`).

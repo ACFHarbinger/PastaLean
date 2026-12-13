@@ -53,26 +53,96 @@ def cmpDist? (rel : Name) (α a b : Expr) : Option Expr :=
       else none
   | _, _ => none
 
+def ofNatInt (n : Expr) : Expr := mkApp (mkConst ``Int.ofNat) n
+
+/-- `(dividend, modulus)` of a `%` / `pyMod` application, or `none`. -/
+def modOperands? (e : Expr) : Option (Expr × Expr) :=
+  let args := e.getAppArgs
+  match e.getAppFn.constName? with
+  | some ``PastaLean.pyMod => if args.size == 2 then some (args[0]!, args[1]!) else none
+  | some ``PastaLean.PyModulo.hMod =>
+      if args.size == 5 then some (args[3]!, args[4]!) else none
+  | some ``Int.emod | some ``Int.tmod =>
+      if args.size == 2 then some (args[0]!, args[1]!) else none
+  | _ => none
+
+/-- Distance for `a % m == target` (either side of the equality). -/
+def modDist? (a b : Expr) : Option Expr :=
+  match modOperands? a, modOperands? b with
+  | some (x, m), _ => some (mkApp3 (mkConst ``distModEq) x m b)
+  | none, some (x, m) => some (mkApp3 (mkConst ``distModEq) x m a)
+  | none, none => none
+
+/-- Distances from a `Decidable` instance (`Int.decLe a b`, `Nat.decLe n m`) when the Prop has
+unfolded (`Int.le` is `NonNeg (b - a)`). -/
+def instDist? (inst : Expr) : Option Expr :=
+  let args := inst.getAppArgs
+  match inst.getAppFn.constName? with
+  | some ``Int.decLe => if args.size == 2 then some (mkApp2 (mkConst ``distLeInt) args[0]! args[1]!) else none
+  | some ``Int.decLt => if args.size == 2 then some (mkApp2 (mkConst ``distLtInt) args[0]! args[1]!) else none
+  | some ``Nat.decLe =>
+      if args.size == 2 then some (mkApp2 (mkConst ``distLeInt) (ofNatInt args[0]!) (ofNatInt args[1]!)) else none
+  | some ``Nat.decLt =>
+      if args.size == 2 then some (mkApp2 (mkConst ``distLtInt) (ofNatInt args[0]!) (ofNatInt args[1]!)) else none
+  | some ``Int.decNonneg =>
+      if args.size == 1 then some (mkApp2 (mkConst ``distLeInt) (toExpr (0 : Int)) args[0]!) else none
+  | _ => none
+
+/-- `x in` a `Std.HashMap` / `PySet` / `List` of ints or strings. -/
+def containsDist? (α c x : Expr) : Option Expr :=
+  if α.isAppOfArity ``List 1 then
+    let τ := α.appArg!
+    if τ.isConstOf ``Int then some (mkApp2 (mkConst ``distInListInt) c x)
+    else if τ.isConstOf ``String then some (mkApp2 (mkConst ``distInListStr) c x)
+    else none
+  else if α.isAppOf ``Std.HashMap then
+    let ks := α.getAppArgs
+    -- `HashMap α β [BEq α] [Hashable α]`: args[0] is the key type, args[1] the value type
+    if ks.size ≥ 2 && ks[0]!.isConstOf ``Int && (ks[1]!.isConst || ks[1]!.isApp) then
+      some (mkApp3 (mkConst ``distInHashMapInt) ks[1]! c x)
+    else if ks.size ≥ 2 && ks[0]!.isConstOf ``String && (ks[1]!.isConst || ks[1]!.isApp) then
+      some (mkApp3 (mkConst ``distInHashMapStr) ks[1]! c x)
+    else none
+  else if α.isAppOf ``PastaLean.PySet then
+    let τ := α.appArg!
+    if τ.isConstOf ``Int then some (mkApp2 (mkConst ``distInSetInt) c x)
+    else if τ.isConstOf ``String then some (mkApp2 (mkConst ``distInSetStr) c x)
+    else none
+  else none
+
 mutual
 
 /-- Distances of the proposition `p` (decided by `inst`). -/
 partial def propDist (p inst : Expr) : Expr :=
-  let generic := mkApp (mkConst ``distBool) (mkApp2 (mkConst ``decide) p inst)
+  let generic := (instDist? inst).getD (mkApp (mkConst ``distBool) (mkApp2 (mkConst ``decide) p inst))
   let args := p.getAppArgs
   match p.getAppFn.constName? with
   | some ``Eq =>
       if args.size == 3 && args[0]!.isConstOf ``Bool && args[2]!.isConstOf ``Bool.true then boolDist args[1]!
       else if args.size == 3 && args[0]!.isConstOf ``Bool && args[2]!.isConstOf ``Bool.false then
         mkApp (mkConst ``distNot) (boolDist args[1]!)
-      else if args.size == 3 then (cmpDist? ``Eq args[0]! args[1]! args[2]!).getD generic
+      else if args.size == 3 then
+        (modDist? args[1]! args[2]!).getD ((cmpDist? ``Eq args[0]! args[1]! args[2]!).getD generic)
       else generic
   | some ``Ne =>
-      if args.size == 3 then ((cmpDist? ``Eq args[0]! args[1]! args[2]!).map (mkApp (mkConst ``distNot))).getD generic
+      if args.size == 3 then
+        ((modDist? args[1]! args[2]! <|> cmpDist? ``Eq args[0]! args[1]! args[2]!).map
+          (mkApp (mkConst ``distNot))).getD generic
       else generic
   | some ``LT.lt => if args.size == 4 then (cmpDist? ``LT.lt args[0]! args[2]! args[3]!).getD generic else generic
   | some ``LE.le => if args.size == 4 then (cmpDist? ``LE.le args[0]! args[2]! args[3]!).getD generic else generic
   | some ``GT.gt => if args.size == 4 then (cmpDist? ``LT.lt args[0]! args[3]! args[2]!).getD generic else generic
   | some ``GE.ge => if args.size == 4 then (cmpDist? ``LE.le args[0]! args[3]! args[2]!).getD generic else generic
+  | some ``Nat.le =>
+      if args.size == 2 then mkApp2 (mkConst ``distLeInt) (ofNatInt args[0]!) (ofNatInt args[1]!) else generic
+  | some ``Nat.lt =>
+      if args.size == 2 then mkApp2 (mkConst ``distLtInt) (ofNatInt args[0]!) (ofNatInt args[1]!) else generic
+  | some ``Int.le => if args.size == 2 then mkApp2 (mkConst ``distLeInt) args[0]! args[1]! else generic
+  | some ``Int.lt => if args.size == 2 then mkApp2 (mkConst ``distLtInt) args[0]! args[1]! else generic
+  | some ``Int.NonNeg =>
+      if args.size == 1 then
+        (instDist? inst).getD (mkApp2 (mkConst ``distLeInt) (toExpr (0 : Int)) args[0]!)
+      else generic
   | some ``Not =>
       -- `instDecidableNot` carries the inner instance as its last argument
       match inst.getAppFn.constName?, inst.getAppArgs.back? with
@@ -87,30 +157,35 @@ partial def propDist (p inst : Expr) : Expr :=
 
 /-- Distances of the Bool `b` to `true` and to `false`. -/
 partial def boolDist (b : Expr) : Expr :=
+  let generic := mkApp (mkConst ``distBool) b
   let args := b.getAppArgs
   match b.getAppFn.constName? with
-  | some ``BEq.beq => if args.size == 4 then (cmpDist? ``Eq args[0]! args[2]! args[3]!).getD (mkApp (mkConst ``distBool) b)
-      else mkApp (mkConst ``distBool) b
+  | some ``BEq.beq => if args.size == 4 then
+        (modDist? args[2]! args[3]!).getD ((cmpDist? ``Eq args[0]! args[2]! args[3]!).getD generic)
+      else generic
   | some ``bne => if args.size == 4 then
-        ((cmpDist? ``Eq args[0]! args[2]! args[3]!).map (mkApp (mkConst ``distNot))).getD (mkApp (mkConst ``distBool) b)
-      else mkApp (mkConst ``distBool) b
+        ((modDist? args[2]! args[3]! <|> cmpDist? ``Eq args[0]! args[2]! args[3]!).map
+          (mkApp (mkConst ``distNot))).getD generic
+      else generic
   | some ``and => if args.size == 2 then mkApp2 (mkConst ``distAnd) (boolDist args[0]!) (.lam `_ (mkConst ``Unit) ((boolDist args[1]!).liftLooseBVars 0 1) .default)
-      else mkApp (mkConst ``distBool) b
+      else generic
   | some ``or => if args.size == 2 then mkApp2 (mkConst ``distOr) (boolDist args[0]!) (.lam `_ (mkConst ``Unit) ((boolDist args[1]!).liftLooseBVars 0 1) .default)
-      else mkApp (mkConst ``distBool) b
-  | some ``not => if args.size == 1 then mkApp (mkConst ``distNot) (boolDist args[0]!) else mkApp (mkConst ``distBool) b
-  | some ``decide => if args.size == 2 then propDist args[0]! args[1]! else mkApp (mkConst ``distBool) b
+      else generic
+  | some ``not => if args.size == 1 then mkApp (mkConst ``distNot) (boolDist args[0]!) else generic
+  | some ``decide => if args.size == 2 then propDist args[0]! args[1]! else generic
+  | some ``Nat.ble =>
+      if args.size == 2 then mkApp2 (mkConst ``distLeInt) (ofNatInt args[0]!) (ofNatInt args[1]!) else generic
+  | some ``Nat.blt =>
+      if args.size == 2 then mkApp2 (mkConst ``distLtInt) (ofNatInt args[0]!) (ofNatInt args[1]!) else generic
+  | some ``Int.ble' => if args.size == 2 then mkApp2 (mkConst ``distLeInt) args[0]! args[1]! else generic
+  | some ``Int.blt' => if args.size == 2 then mkApp2 (mkConst ``distLtInt) args[0]! args[1]! else generic
   | some ``PastaLean.pySetEq =>
-      if args.size == 5 then mkAppN (mkConst ``distSetEq) args else mkApp (mkConst ``distBool) b
+      if args.size == 5 then mkAppN (mkConst ``distSetEq) args else generic
   | some ``PastaLean.pyContains =>
-      -- `x in xs` over a list of ints or strings
       match args.toList with
-      | [α, _, _, c, x] =>
-          if α.isAppOfArity ``List 1 && α.appArg!.isConstOf ``Int then mkApp2 (mkConst ``distInListInt) c x
-          else if α.isAppOfArity ``List 1 && α.appArg!.isConstOf ``String then mkApp2 (mkConst ``distInListStr) c x
-          else mkApp (mkConst ``distBool) b
-      | _ => mkApp (mkConst ``distBool) b
-  | _ => mkApp (mkConst ``distBool) b
+      | [α, _, _, c, x] => (containsDist? α c x).getD generic
+      | _ => generic
+  | _ => generic
 
 end
 
@@ -119,8 +194,73 @@ def distThunk (d : Expr) : Expr := .lam `_ (mkConst ``Unit) (d.liftLooseBVars 0 
 
 def freshBranch : InstrM Nat := modifyGet fun s => (s.nextId, { s with nextId := s.nextId + 1 })
 
-def probeDec (p inst : Expr) : InstrM Expr := do
+/-- An operand the distance thunk can reuse without re-evaluating: a variable or literal. -/
+def cheap (e : Expr) : Bool := e.isFVar || e.isBVar || e.isLit || e.isConst || e.isSort || e.isMVar
+
+def uniqueExprs (es : Array Expr) : Array Expr :=
+  es.foldl (fun acc e => if acc.any (· == e) then acc else acc.push e) #[]
+
+/-- Replace each non-cheap `ops[i]` in `e` with `vs[i]`. -/
+def substOps (ops vs : Array Expr) (e : Expr) : Expr :=
+  e.replace fun t =>
+    (ops.zip vs).findSome? fun (o, v) => if !cheap o && t == o then some v else none
+
+/-- Bind non-cheap `es` as `let`s so a distance thunk shares the decision's operands. -/
+partial def withLets (es : Array Expr) (k : Array Expr → InstrM Expr) : InstrM Expr := do
+  let rec go (i : Nat) (acc : Array Expr) : InstrM Expr := do
+    if h : i < es.size then
+      let e := es[i]
+      -- inside a lambda, `instrExpr` does not open binders, so operands still have loose bvars;
+      -- a `let` built in the outer MetaM context would not typecheck and drops all instrumentation
+      if cheap e || e.hasLooseBVars then go (i + 1) (acc.push e)
+      else
+        let ty? ← try some <$> inferType e catch _ => pure none
+        match ty? with
+        | none => go (i + 1) (acc.push e)
+        | some ty =>
+            try
+              let n ← mkFreshUserName `d
+              withLetDecl n ty e fun x => do
+                let body ← go (i + 1) (acc.push x)
+                mkLetFVars (usedLetOnly := false) #[x] body
+            catch _ => go (i + 1) (acc.push e)
+    else k acc
+  go 0 #[]
+
+/-- Operands of a comparison Prop (and of `%` inside it), for caching. -/
+def cmpOperands? (p : Expr) : Option (Expr × Expr) :=
+  let args := p.getAppArgs
+  match p.getAppFn.constName? with
+  | some ``LE.le | some ``LT.lt | some ``GE.ge | some ``GT.gt =>
+      if args.size == 4 then some (args[2]!, args[3]!) else none
+  | some ``Eq | some ``Ne => if args.size == 3 then some (args[1]!, args[2]!) else none
+  | some ``Nat.le | some ``Nat.lt | some ``Int.le | some ``Int.lt
+  | some ``Nat.ble | some ``Nat.blt | some ``Int.ble' | some ``Int.blt' =>
+      if args.size == 2 then some (args[0]!, args[1]!) else none
+  | some ``Int.NonNeg => if args.size == 1 then some (toExpr (0 : Int), args[0]!) else none
+  | _ => none
+
+def pairOperands (a b : Expr) : Array Expr :=
+  match modOperands? a, modOperands? b with
+  | some (x, m), _ => uniqueExprs #[x, m, b]
+  | none, some (x, m) => uniqueExprs #[a, x, m]
+  | none, none => uniqueExprs #[a, b]
+
+def decisionOperands (p inst : Expr) : Array Expr :=
+  match cmpOperands? p with
+  | some (a, b) => pairOperands a b
+  | none =>
+      let args := inst.getAppArgs
+      if args.size == 2 && (inst.isAppOf ``Int.decLe || inst.isAppOf ``Int.decLt
+          || inst.isAppOf ``Nat.decLe || inst.isAppOf ``Nat.decLt) then uniqueExprs args
+      else if inst.isAppOf ``Int.decNonneg && args.size == 1 then args
+      else #[]
+
+def probeDecOn (p inst : Expr) : InstrM Expr := do
   return mkApp4 (mkConst ``covDec) p (mkNatLit (← freshBranch)) (distThunk (propDist p inst)) inst
+
+def covBoolOn (d b : Expr) : InstrM Expr := do
+  return mkApp3 (mkConst ``covBool) (mkNatLit (← freshBranch)) (distThunk d) b
 
 /-- Whether `c`'s value can be copied and compiled on its own. -/
 def copyable (c : Name) (value : Expr) : MetaM Bool := do
@@ -142,26 +282,62 @@ partial def instrExpr (e : Expr) : InstrM Expr := do
         | f => instrExpr f
       match fn.constName?, args.size with
       | some ``ite, 5 | some ``dite, 5 =>
-          return mkAppN fn' (args.set! 2 (← probeDec args[1]! args[2]!))
-      | some ``decide, 2 => return mkApp2 fn' args[0]! (← probeDec args[0]! args[1]!)
+          let p := args[1]!; let inst := args[2]!
+          let ops := decisionOperands p inst
+          withLets ops fun vs => do
+            let args := args.map (substOps ops vs)
+            return mkAppN fn' (args.set! 2 (← probeDecOn args[1]! args[2]!))
+      | some ``decide, 2 =>
+          let ops := decisionOperands args[0]! args[1]!
+          withLets ops fun vs => do
+            let p := substOps ops vs args[0]!
+            let inst := substOps ops vs args[1]!
+            return mkApp2 fn' p (← probeDecOn p inst)
       | some ``BEq.beq, 4 =>
-          let b := mkAppN fn' args
-          if (scalarKind? args[0]!).isSome then
-            return mkApp3 (mkConst ``covBool) (mkNatLit (← freshBranch)) (distThunk (boolDist b)) b
-          if args[0]!.isAppOfArity ``List 1 then
-            -- the list's element `BEq` is the argument of the list's own `BEq` (`List.instBEq`)
-            let some elemInst := (if args[1]!.isAppOfArity ``List.instBEq 2 then some args[1]!.appArg! else none)
-              | return b
-            let d := mkAppN (mkConst ``distEqList) #[args[0]!.appArg!, elemInst, args[2]!, args[3]!]
-            return mkApp3 (mkConst ``covBool) (mkNatLit (← freshBranch)) (distThunk d) b
-          return b
+          let ops := pairOperands args[2]! args[3]!
+          withLets ops fun vs => do
+            let args := args.map (substOps ops vs)
+            let b := mkAppN fn' args
+            if (modDist? args[2]! args[3]!).isSome || (scalarKind? args[0]!).isSome then
+              return ← covBoolOn (boolDist b) b
+            if args[0]!.isAppOfArity ``List 1 then
+              -- the list's element `BEq` is the argument of the list's own `BEq` (`List.instBEq`)
+              let some elemInst := (if args[1]!.isAppOfArity ``List.instBEq 2 then some args[1]!.appArg! else none)
+                | return b
+              let d := mkAppN (mkConst ``distEqList) #[args[0]!.appArg!, elemInst, args[2]!, args[3]!]
+              return ← covBoolOn d b
+            return b
+      | some ``bne, 4 =>
+          let ops := pairOperands args[2]! args[3]!
+          withLets ops fun vs => do
+            let args := args.map (substOps ops vs)
+            let b := mkAppN fn' args
+            if (modDist? args[2]! args[3]!).isSome || (scalarKind? args[0]!).isSome then
+              return ← covBoolOn (boolDist b) b
+            return b
+      | some ``Nat.ble, 2 | some ``Nat.blt, 2 | some ``Int.ble', 2 | some ``Int.blt', 2 =>
+          let ops := uniqueExprs args
+          withLets ops fun vs => do
+            let args := args.map (substOps ops vs)
+            let b := mkAppN fn' args
+            return ← covBoolOn (boolDist b) b
       | some ``PastaLean.pySetEq, 5 | some ``PastaLean.pyContains, 5 =>
-          let b := mkAppN fn' args
-          return mkApp3 (mkConst ``covBool) (mkNatLit (← freshBranch)) (distThunk (boolDist b)) b
+          let ops := uniqueExprs #[args[3]!, args[4]!]
+          withLets ops fun vs => do
+            let args := args.map (substOps ops vs)
+            let b := mkAppN fn' args
+            return ← covBoolOn (boolDist b) b
       | _, _ => return mkAppN fn' args
   | .const c us => return .const (← instrConst c) us
-  | .lam n t b bi => return .lam n t (← instrExpr b) bi
-  | .letE n t v b nd => return .letE n t (← instrExpr v) (← instrExpr b) nd
+  | .lam n t b bi =>
+      -- open the binder so operand `let`s see fvars (otherwise they sit under loose bvars and a
+      -- `let` built in the outer context fails to typecheck, which drops all instrumentation)
+      withLocalDecl n bi t fun x => do
+        mkLambdaFVars #[x] (← instrExpr (b.instantiate1 x))
+  | .letE n t v b nd =>
+      let v' ← instrExpr v
+      withLetDecl n t v' fun x => do
+        mkLetFVars (usedLetOnly := false) #[x] (← instrExpr (b.instantiate1 x))
   | .mdata d b => return .mdata d (← instrExpr b)
   | .proj s i b => return .proj s i (← instrExpr b)
   | _ => return e
