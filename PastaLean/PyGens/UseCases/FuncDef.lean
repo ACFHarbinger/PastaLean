@@ -903,8 +903,14 @@ def functionCommandWithEffectSignature? (nameIdent : TSyntax `ident)
         | none => return none
   let withRet (mkCodomain : TSyntax `term → PygenM (TSyntax `term)) : PygenM (Option (TSyntax `command)) := do
     match returnTy? with
-    | none => return none
     | some retTy => mkDefFor (← mkCodomain retTy)
+    | none =>
+        -- Raise-only (`def boom(): raise …`, no `return` value): `M Unit`. A body that yields a
+        -- value, or a no-yield IO `main`, falls through so the result is inferred from a body
+        -- ascription (`M _` in a `def` header cannot be synthesized).
+        if statementListMayYieldValue bodyElems || !bodyNeedsExceptionMonad bodyElems then
+          return none
+        mkDefFor (← mkCodomain (← `(Unit)))
   match ← effectMonad? bodyElems with
   | some m => withRet (fun retTy => `($m $retTy))
   | none => return none

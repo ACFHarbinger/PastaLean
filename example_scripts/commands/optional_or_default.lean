@@ -60,9 +60,9 @@ def main' :=
   ((do
       let _ ←
         PastaLean.ProofMode.pyPrintProof
-            [pyPrintArg (PastaLean.pyLen Cart.new.items),
+            [pyPrintArg (PastaLean.pyLen (Cart.new).items),
               pyPrintArg (PastaLean.pyLen (Cart.new [("a", (1 : Int))]).items), pyPrintArg (count Option.none),
-              pyPrintArg (count [(1 : Int), (2 : Int)]), pyPrintArg (count [(5 : Int)])]) :
+              pyPrintArg (count (Option.some [(1 : Int), (2 : Int)])), pyPrintArg (count (Option.some [(5 : Int)]))]) :
     PastaLean.ProofMode.PyProofM _)
 
 attribute [simp] main'
@@ -71,9 +71,10 @@ def main''rn :=
   ((do
       let _ ←
         pyPrintIO
-            [pyPrintArg (PastaLean.pyLen Cart'rn.new.items),
+            [pyPrintArg (PastaLean.pyLen (Cart'rn.new).items),
               pyPrintArg (PastaLean.pyLen (Cart'rn.new [("a", (1 : Int))]).items), pyPrintArg (count'rn Option.none),
-              pyPrintArg (count'rn [(1 : Int), (2 : Int)]), pyPrintArg (count'rn [(5 : Int)])]) :
+              pyPrintArg (count'rn (Option.some [(1 : Int), (2 : Int)])),
+              pyPrintArg (count'rn (Option.some [(5 : Int)]))]) :
     IO _)
 
 def main : IO Unit := do

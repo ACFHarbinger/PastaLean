@@ -51,19 +51,26 @@ def pyExcParent : String → Option String
   | "Exception" | "KeyboardInterrupt" | "SystemExit" => some "BaseException"
   | _ => none
 
-/-- Is the exception kind `kind` (`"KeyError"`) an instance of class `cls` (`"LookupError"`)? -/
-def pyKindIsA (kind cls : String) : Bool :=
+/-- Immediate parent of a user-defined exception class (`class MyError(ValueError)` →
+`("MyError", "ValueError")`). Builtins stay in `pyExcParent`. -/
+def pyUserExcParent (user : List (String × String)) (k : String) : Option String :=
+  (user.find? (fun p => p.1 == k)).map (·.2)
+
+/-- Is the exception kind `kind` (`"KeyError"`) an instance of class `cls` (`"LookupError"`)?
+`user` is the program's own exception parents, so `except ValueError` catches `MyError`. -/
+def pyKindIsA (kind cls : String) (user : List (String × String) := []) : Bool :=
   go kind 8
 where
   go (k : String) : Nat → Bool
     | 0 => false
-    | n + 1 => k == cls || match pyExcParent k with
+    | n + 1 => k == cls || match pyUserExcParent user k <|> pyExcParent k with
       | some p => go p n
       | none => cls == "Exception" || cls == "BaseException"
 
 /-- `except cls:` catches `exc` when its class is `cls` or a subclass (`except ValueError` catches a
 `json.JSONDecodeError`). An unknown kind is a direct `Exception` subclass. -/
-def pyExcIsA (exc : PyException) (cls : String) : Bool := pyKindIsA exc.kind cls
+def pyExcIsA (exc : PyException) (cls : String) (user : List (String × String) := []) : Bool :=
+  pyKindIsA exc.kind cls user
 
 /-- Concrete exception monad used for translated Python code that can raise (with IO). -/
 abbrev PyExcept (α : Type) := ExceptT PyException IO α

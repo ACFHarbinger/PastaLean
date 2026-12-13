@@ -96,15 +96,20 @@ input-to-state splicing (operands filed per branch; new-coverage and closest-yet
 
 - **Mutating a container's elements through a loop variable** (`for ls in lists: ls.append(42)`) does
   not write back under value semantics (refute reports it as `FIDELITY_BUG`).
-- **A list literal for an `Optional[list]` parameter** (`count([])` with `xs: Optional[List[int]]`):
-  the `[]` coercion to `Option` gets stuck on the element type.
 - **`getattr(obj, computed_name)`** is not translated (dispatch over the class's method names).
 
-- **Lambdas whose body raises** (`lambda: timedelta(days=10**9)`): the lambda is not lowered as an
-  action, so calling it neither awaits nor propagates the exception.
-- **User exception classes** (`class MyError(ValueError)`): the hierarchy table in `Core.lean`
-  (`pyExcParent`) covers builtins and modelled libraries only.
+- **`map(lambda: boom(), xs)`** of a raising lambda is still a pure `pyMap`, not an awaited `mapM`.
+  Direct calls (`f = lambda: boom(); f()` and `(lambda: boom())()`) now await.
+
+- **Unannotated `tz=None`** on `__init__` still types the field `Option ClassName` (the recursive-node
+  heuristic). `tz: TZ = None` is `Option TZ` and `self._tz.f()` after `is not None` unwraps.
+
+- **`str(e)` of a caught exception** is `"{kind}: {msg}"` (`MyError: mine`); CPython's `str(e)` is
+  the message only. `except` matching is by kind and is correct.
+
+- **Track M `ExceptT` vs `PyProofM` callees** (`nearest_neighbour.py`): a contracted `try`/`for` with
+  `Invariant` is `ExceptT PyException Id` while a raising helper is `PyProofM`, so `mapM` fails to
+  compile. PALC still fails this file.
+
 - **Insertion-ordered dicts**: typed `dict[K, V]` is `Std.HashMap`, so iteration order differs from
   CPython; boxed (`PyAny`) dicts already keep insertion order.
-- `x is not None` narrowing on attributes (`if self._tz is not None: self._tz.f()`) — only names are
-  narrowed; the code has to bind a local first.

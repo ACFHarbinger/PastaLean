@@ -352,8 +352,13 @@ def listSyntax : (kind : SyntaxNodeKind) → Json →
     -- An `array_ok`-marked literal in the runnable twin is an `Array` (`#[…]`); else a `List` (`[…]`).
     let arrayBacked := (json.getObjValAs? String "_seq" == .ok "array")
       && (← getNumericMode) == .approx
-    if arrayBacked then `(#[$eltCodes,*])
-    else allocIfHeap (← `([$eltCodes,*]))
+    let core ← if arrayBacked then `(#[$eltCodes,*]) else `([$eltCodes,*])
+    -- `count([])` with `xs: Optional[List[int]]`: wrap so Lean does not have to coerce `[] : List ?α`
+    -- to `Option (List Int)` (the element metavariable stays stuck).
+    let core ←
+      if json.getObjValAs? Bool "_wrap_some" == .ok true then `($(mkIdent ``Option.some) $core)
+      else pure core
+    if arrayBacked then pure core else allocIfHeap core
   | _, _ => throwError s!"Unsupported syntax category for List node"
 
 /-- `{a, b, c}` set literals lower to a deduplicated list via `pySetFromList`; sets are

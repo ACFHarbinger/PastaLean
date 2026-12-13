@@ -142,6 +142,26 @@ def handlersListMayYieldValue (handlersElems : Array Json) : Bool :=
     | .ok bodyElems => statementListMayYieldValue bodyElems
     | .error _ => false
 
+/-- The program's user-exception parent table as a Lean `List (String × String)` literal. -/
+def exceptionParentsTerm : PygenM (TSyntax `term) := do
+  let ps ← getExceptionParents
+  if ps.isEmpty then `([])
+  else
+    let elems ← ps.toArray.mapM fun (c, p) =>
+      `(($(Syntax.mkStrLit c), $(Syntax.mkStrLit p)))
+    `([$elems,*])
+
+/-- `pyExcIsA caught "ValueError"` , with the program's user-exception parents when any exist. -/
+def pyExcIsAApp (caughtIdent : TSyntax `ident) (excName : String) : PygenM (TSyntax `term) := do
+  let caught := mkIdent caughtIdent.getId
+  let cls := Syntax.mkStrLit excName
+  let ps ← getExceptionParents
+  if ps.isEmpty then
+    `($(mkIdent ``PastaLean.pyExcIsA) $caught $cls)
+  else
+    let parents ← exceptionParentsTerm
+    `($(mkIdent ``PastaLean.pyExcIsA) $caught $cls $parents)
+
 /-- Build the guard deciding whether a caught exception should enter a given handler. -/
 def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option Json) : PygenM (TSyntax `term) := do
   match handlerType? with
@@ -160,7 +180,7 @@ def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option J
               if excName == "Exception" then
                 pure trueTerm
               else
-                `($(mkIdent ``PastaLean.pyExcIsA) $(mkIdent caughtIdent.getId) $(Syntax.mkStrLit excName))
+                pyExcIsAApp caughtIdent excName
             cond? ← match cond? with
               | none => pure (some altCond)
               | some prev => pure (some (← orTerm prev altCond))
@@ -170,7 +190,7 @@ def handlerConditionTerm (caughtIdent : TSyntax `ident) (handlerType? : Option J
           if excName == "Exception" then
             pure trueTerm
           else
-            `($(mkIdent ``PastaLean.pyExcIsA) $(mkIdent caughtIdent.getId) $(Syntax.mkStrLit excName))
+            pyExcIsAApp caughtIdent excName
 
 /-- Wrap every `(← e)` await in a run-mode try body with `PyExcept.captureIOErrors`, turning an IO
 error (e.g. `EOFError` from `input()`) into a catchable `PyException`. Unlike wrapping the whole body

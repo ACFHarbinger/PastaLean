@@ -27,6 +27,15 @@ Listed here as eventual real-support targets.
 (`match` statements already work — not a gap.)
 
 ## Done
+- [x] **User exception classes** — `class MyError(ValueError)` registers in `pyUserExcParent`;
+      `except ValueError` catches it via `pyKindIsA` (`PastaLean/PyAPI/Core.lean`, ClassDef skip,
+      `example_scripts/commands/user_exceptions.py`).
+- [x] **Raising lambdas** — a lambda whose body raises is an action (`Unit → PyExcept _`);
+      calling it awaits (`example_scripts/commands/lambda_raises.py`).
+- [x] **`self._tz is not None` narrowing** — `tz: TZ = None` is `Option TZ`; method calls on the
+      attribute unwrap (`example_scripts/commands/attr_none_narrow.py`).
+- [x] **`count([])` at `Optional[list]`** — list literals are wrapped `some []`; `CoeHead (List α)
+      (Option (List α))` covers typed lists (`example_scripts/commands/optional_list_literal.py`).
 - [x] **`try`/`except` whose body `return`s a value** — a try whose every statement is `return`/
       `raise` is nested as `tryExceptTerm` so those `return`s are `pure` of the inner `do`
       (`Exceptions.lean`). A try that does work and then returns still splices `try`/`catch` as

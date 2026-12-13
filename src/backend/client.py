@@ -173,7 +173,7 @@ class LeanBackendClient:
         return "\n".join(self._stderr_lines)
 
     def _task_payload(self, ast_json, target, check, numeric_mode, run_suffix, user_names,
-                      best_effort=False, heap=False):
+                      best_effort=False, heap=False, exception_parents=()):
         return json.dumps(
             {
                 "task": "translate",
@@ -183,6 +183,7 @@ class LeanBackendClient:
                 "numericMode": numeric_mode,
                 "runSuffix": run_suffix,
                 "userNames": list(user_names),
+                "exceptionParents": [list(p) for p in exception_parents],
                 "best_effort": best_effort,
                 "heap": heap,
             },
@@ -275,6 +276,7 @@ class LeanBackendClient:
         user_names=(),
         best_effort=False,
         heap=False,
+        exception_parents=(),
     ):
         """Send one translation request to the persistent Lean backend."""
         self.start()
@@ -282,7 +284,8 @@ class LeanBackendClient:
         assert self.proc.stdin is not None
 
         json_task = self._task_payload(ast_json, target, check, numeric_mode, run_suffix, user_names,
-                                       best_effort=best_effort, heap=heap)
+                                       best_effort=best_effort, heap=heap,
+                                       exception_parents=exception_parents)
         logger.debug("Sending request to Lean backend: target=%s check=%s", target, check)
         try:
             self.proc.stdin.write(json_task + "\n")

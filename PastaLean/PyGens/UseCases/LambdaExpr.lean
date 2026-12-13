@@ -45,6 +45,19 @@ partial def markPairSubscripts (json : Json) (argName : String) : Json :=
   | .obj fields => Json.obj (fields.map (fun _ value => markPairSubscripts value argName))
   | _ => stamped
 
+/-- Lower a lambda body. A body that raises (or does IO) is an action: the lambda returns the monad
+so a call awaits and propagates the exception, matching a `def` with the same body. -/
+def lambdaBodyTerm (body : Json) : PygenM (TSyntax `term) := do
+  let raw ← getCode body `term
+  if !jsonUsesMonadicEffect body then return raw
+  let monad ← match ← effectMonad? #[body] with
+    | some m => pure m
+    | none =>
+        if jsonUsesIOEffect body then `(IO) else `(PastaLean.PyExcept)
+  `(((do
+      let __r ← $raw:term
+      return __r) : $monad _))
+
 @[pygen "Lambda"]
 def lambdaStx : (kind : SyntaxNodeKind) → Json →
     PygenM (TSyntax kind)
@@ -54,7 +67,7 @@ def lambdaStx : (kind : SyntaxNodeKind) → Json →
         let .ok body := json.getObjValAs? Json "body" | throwError
           s!"Lambda node does not have a 'body' field or it is not a JSON value: {json}"
         let argInfos ← functionArgInfos json
-        let bodyStx ← getCode body `term
+        let bodyStx ← lambdaBodyTerm body
         -- `lambda i=i: …` — every parameter has a default. This is the early-binding capture idiom
         -- (`for i in …: fs.append(lambda i=i: …)`), and such closures are called with no args
         -- (`func()`), so lower them to a 0-arg thunk that binds each parameter to its default at
@@ -82,7 +95,7 @@ def lambdaStx : (kind : SyntaxNodeKind) → Json →
               -- its `p[0]`/`p[1]` projected statically (`Prod.fst`/`Prod.snd`) — `PyGetItem (_ × _)`
               -- doesn't exist — while keeping the concrete `ty` so `-p[1]` isn't stuck on `Neg β`.
               if json.getObjValAs? Bool "_pair_param" == .ok true then
-                let pairBodyStx ← getCode (markPairSubscripts body argIdent.getId.toString) `term
+                let pairBodyStx ← lambdaBodyTerm (markPairSubscripts body argIdent.getId.toString)
                 `(fun ($argIdent : $ty) ↦ $pairBodyStx)
               else
                 `(fun ($argIdent : $ty) ↦ $bodyStx)
@@ -90,7 +103,7 @@ def lambdaStx : (kind : SyntaxNodeKind) → Json →
               let argName := argIdent.getId.toString
               if lambdaUsesPairSubscript body argName then
                 -- Re-lower the body with `pair[0]`/`pair[1]` marked so they emit `Prod.fst`/`Prod.snd`.
-                let pairBodyStx ← getCode (markPairSubscripts body argName) `term
+                let pairBodyStx ← lambdaBodyTerm (markPairSubscripts body argName)
                 let alphaIdent := mkIdent `α
                 let betaIdent := mkIdent `β
                 let toStringIdent := mkIdent ``ToString

@@ -518,6 +518,18 @@ initialize classRegistry : IO.Ref (Std.HashMap String ClassInfo) ←
 def registerClass (name : String) (info : ClassInfo) : PygenM Unit := do
   classRegistry.modify (·.insert name info)
 
+/-- User exception parents (`class MyError(ValueError)` → `("MyError", "ValueError")`), recorded when
+an exception `ClassDef` is lowered so later `except` matching walks the program's own hierarchy.
+Process-global like `classRegistry`: statements stream one at a time with a fresh `PygenM` state. -/
+initialize exceptionParentRegistry : IO.Ref (List (String × String)) ← IO.mkRef []
+
+def registerExceptionParent (child parent : String) : PygenM Unit := do
+  exceptionParentRegistry.modify fun xs =>
+    if xs.any (fun p => p.1 == child) then xs else (child, parent) :: xs
+
+def getExceptionParents : PygenM (List (String × String)) :=
+  exceptionParentRegistry.get
+
 /-- Process-global registry (like `classRegistry`) of which class fields hold a mutable container
 (and are therefore a `Ref (List …)`/`Ref (HashMap …)`), keyed `className → [fieldName]`. Populated by
 the `HeapPrelude` generator (which sees every class's field types); read by codegen to decide when a
