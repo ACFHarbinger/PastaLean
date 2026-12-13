@@ -90,8 +90,8 @@ obligations no witness violates (`tasteProves`, also in `refute?`/`#refute`). Ne
 - **`zoneinfo`**: `ZoneInfo("America/New_York")` via `Std.Time`'s tz database. Needs `datetime`'s
   time zone to become "offset at an instant" (a `tzinfo` with rules), `utcoffset(dt)`/`tzname(dt)`
   taking the datetime, `fold` for ambiguous local times, and an opaque rules value in the provable twin.
-- **`datetime`**: `strptime`; float arguments to `timedelta` (`timedelta(hours=1.5)`); `isocalendar()`,
-  `fromisocalendar`, `fromtimestamp`, `utcfromtimestamp`; `%U %W %G %V %c %x %X %z %Z` in `strftime`.
+  Naive `fromtimestamp`/`date.fromtimestamp` still use the current local offset, not the historical
+  zone at that instant.
 - **`json`**: `load`/`dump` (file objects), `object_hook`/`object_pairs_hook`/`default`/`cls`,
   `NaN`/`Infinity` (floats are exact rationals; reals with infinities are not modelled), a user `dict`
   passed to `dumps` comes out in `Std.HashMap` order rather than insertion order.
