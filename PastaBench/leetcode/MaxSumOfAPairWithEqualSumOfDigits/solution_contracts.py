@@ -15,10 +15,29 @@ from operator import *
 from math import *
 from contracts import *
 
+
+def _digit_sum(n: int) -> int:
+    s, x = 0, n
+    while x:
+        s += x % 10
+        x //= 10
+    return s
+
+
 def maximumSum(nums: List[int]) -> int:
-    Requires(all(v >= 0 for v in nums))
+    Requires(len(nums) >= 1)
+    Requires(all(v >= 1 for v in nums))
     Ensures(Result() >= -1)
-    Ensures(len(nums) <= 1 or Result() == -1)
+    # Max nums[i]+nums[j] over i < j with equal digit sums, or -1 if no such pair.
+    Ensures(
+        Result() == max(
+            [nums[i] + nums[j]
+             for i in range(len(nums))
+             for j in range(i + 1, len(nums))
+             if _digit_sum(nums[i]) == _digit_sum(nums[j])]
+            or [-1]
+        )
+    )
     d = defaultdict(int)
     ans = -1
     for v in nums:

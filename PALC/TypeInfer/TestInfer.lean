@@ -53,6 +53,9 @@ private def envOf (kvs : List (String × PyType)) : Env :=
 #guard typeOfExpr {} (envOf [("d", .dict .str .int)]) (call (attr (name "d") "get") [const (.str "k")]) == PyType.opt .int
 #guard typeOfExpr {} (envOf [("d", .dict .str .int)]) (call (attr (name "d") "get") [const (.str "k"), const (.num 0)]) == PyType.int
 #guard typeOfExpr {} (envOf [("d", .dict .str .int)]) (call (attr (name "d") "items") []) == .list (.tuple [.str, .int])
+-- `zip` of float lists is `list[tuple[float, float]]` (not unknown / not a rational pair).
+#guard typeOfExpr {} (envOf [("xs", .list .float), ("ys", .list .float)])
+  (call (name "zip") [name "xs", name "ys"]) == .list (.tuple [.float, .float])
 
 /-! ### `applyStmt` — how a statement updates the environment -/
 
@@ -134,3 +137,88 @@ private def exprS (v : Json) : Json := Json.mkObj [("node_type", .str "Expr"), (
   let c2 := funcDefP "c2" [] [exprS (call (name "sink") [const (.str "s")])]
   let (_, params) := collectSigs (module [sink, c1, c2])
   (params.get? "sink").getD #[] == #[PyType.any]
+
+/-! ### P2c — a callee's parameter type flows back to a caller that passes a param through -/
+
+-- `f` writes `d["a"] = 1` so `d : dict[str, int]`; `g(d): return f(d)` learns the same type.
+#guard
+  let f := funcDefP "f" ["d"]
+    [assign (subscript (name "d") (const (.str "a"))) (const (.num 1)), ret (name "d")]
+  let g := funcDefP "g" ["d"] [ret (call (name "f") [name "d"])]
+  let (_, params) := collectSigs (module [f, g])
+  (params.get? "g").getD #[] == #[.dict .str .int]
+
+-- A chain of wrappers: `h` → `g` → `f` still types `h`'s param.
+#guard
+  let f := funcDefP "f" ["d"]
+    [assign (subscript (name "d") (const (.str "a"))) (const (.num 1)), ret (name "d")]
+  let g := funcDefP "g" ["d"] [ret (call (name "f") [name "d"])]
+  let h := funcDefP "h" ["d"] [ret (call (name "g") [name "d"])]
+  let (_, params) := collectSigs (module [f, g, h])
+  (params.get? "h").getD #[] == #[.dict .str .int]
+
+-- Keyword passthrough: `g(d): return f(x=d)` with `f(x)` inferred int from `x << 1`.
+#guard
+  let f := funcDefP "f" ["x"]
+    [ret (binop "lshift" (name "x") (const (.num 1)))]
+  let g := funcDefP "g" ["d"]
+    [ret (Json.mkObj [("node_type", .str "Call"), ("func", name "f"),
+                      ("args", Json.arr #[]),
+                      ("keywords", Json.mkObj [("x", name "d")])])]
+  let (_, params) := collectSigs (module [f, g])
+  (params.get? "g").getD #[] == #[PyType.int]
+
+-- Conflicting evidence (callee wants int, another call site passes str) joins to `any`.
+#guard
+  let f := funcDefP "f" ["x"]
+    [ret (binop "lshift" (name "x") (const (.num 1)))]
+  let g := funcDefP "g" ["x"] [ret (call (name "f") [name "x"])]
+  let c := funcDefP "c" [] [exprS (call (name "g") [const (.str "s")])]
+  let (_, params) := collectSigs (module [f, g, c])
+  (params.get? "g").getD #[] == #[PyType.any]
+
+-- Higher-order: `func(h): return h(1,2,3)` with `func(my_sum)` where `my_sum` has two params.
+-- Usage types `h` as a 3-arg `.fn`; the function-value is 2-arg. Must stay callable, not `.any`.
+#guard
+  let my_sum := funcDefP "my_sum" ["a", "b"]
+    [ret (binop "add" (name "a") (name "b"))]
+  let func := funcDefP "func" ["h"]
+    [ret (call (name "h") [const (.num 1), const (.num 2), const (.num 3)])]
+  let site := assign (name "b") (call (name "func") [name "my_sum"])
+  let (_, params) := collectSigs (module [my_sum, func, site])
+  let hTy := ((params.get? "func").getD #[])[0]?
+  (match hTy with | some PyType.any => false | _ => true)
+    && (params.get? "my_sum").getD #[] != #[PyType.any, PyType.any]
+
+/-! ### SSA versions a type-mutating tuple unpack (`m, d = int(m), int(d)` after string slices) -/
+
+private def sliceNode (lo hi : Option Json) : Json :=
+  Json.mkObj [("node_type", .str "Slice"),
+    ("lower", lo.getD Json.null), ("upper", hi.getD Json.null), ("step", Json.null)]
+private def subSlice (c : Json) (lo hi : Option Json) : Json :=
+  Json.mkObj [("node_type", .str "Subscript"), ("value", c), ("slice", sliceNode lo hi)]
+private def tup (elts : List Json) : Json :=
+  Json.mkObj [("node_type", .str "Tuple"), ("elts", Json.arr elts.toArray)]
+private def annStr : Json := Json.mkObj [("node_type", .str "Name"), ("id", .str "str")]
+private def funcDefAnn (fname : String) (params : List (String × Json)) (body : List Json) : Json :=
+  let args := params.toArray.map fun (p, ann) =>
+    Json.mkObj [("arg", .str p), ("annotation", ann)]
+  Json.mkObj [("node_type", .str "FunctionDef"), ("name", .str fname),
+    ("args", Json.mkObj [("args", Json.arr args)]), ("body", Json.arr body.toArray)]
+
+-- ValidDate shape: `m, d, y = date[:2], date[3:5], date[6:]` then `m, d = int(m), int(d)`.
+-- SSA must version `m`/`d` at the `int(...)` unpack so they stay `str` then `int`, not `PyAny`.
+#guard
+  let date := name "date"
+  let unpack1 := assign (tup [name "m", name "d", name "y"])
+    (tup [subSlice date none (some (const (.num 2))),
+          subSlice date (some (const (.num 3))) (some (const (.num 5))),
+          subSlice date (some (const (.num 6))) none])
+  let unpack2 := assign (tup [name "m", name "d"])
+    (tup [call (name "int") [name "m"], call (name "int") [name "d"]])
+  let fn := funcDefAnn "valid_md" [("date", annStr)] [unpack1, unpack2, ret (name "m")]
+  let body := ((ssaFunction {} fn).getObjValAs? (Array Json) "body").toOption.getD #[]
+  let tgt2 := (body[1]?.bind (fun s => (s.getObjVal? "target").toOption)).getD (Json.obj {})
+  let ids := ((tgt2.getObjValAs? (Array Json) "elts").toOption.getD #[]).toList.filterMap
+    (fun e => (e.getObjValAs? String "id").toOption)
+  ids.any (·.contains "'v") && !(ids.contains "m") && !(ids.contains "d")

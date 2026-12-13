@@ -13,5 +13,6 @@ import PALC.Libraries.pandas.pandas_test
 import PALC.Libraries.sortedcontainers.sortedlist_test
 import PALC.Libraries.hashlib_test
 import PALC.Libraries.collections_test
+import PALC.Libraries.datetime_test
 import PALC.Libraries.re_test
 import PALC.Libraries.json_test

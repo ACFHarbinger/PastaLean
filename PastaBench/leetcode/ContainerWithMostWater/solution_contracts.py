@@ -17,6 +17,7 @@ from math import *
 
 def maxArea(height: List[int]) -> int:
     Requires(len(height) >= 2)
+    Requires(all(h >= 0 for h in height))
     # The result equals the maximum container area over all pairs (i, j) with i < j
     Ensures(
         Result()

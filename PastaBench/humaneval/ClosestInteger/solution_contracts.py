@@ -19,6 +19,8 @@ def closest_integer(value):
     farthest from zero. For example closest_integer("14.5") should
     return 15 and closest_integer("-14.5") should return -15.
     '''
+    Requires(value is not None)
+    Requires(isinstance(value, str))
     # THE POINT (1): the answer is an integer no further than half a unit from the number — that
     # is what "closest integer" means, and it is the only thing that makes the answer unique off
     # the ties.

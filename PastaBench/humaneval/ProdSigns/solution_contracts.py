@@ -14,6 +14,7 @@ def prod_signs(arr):
     >>> prod_signs([0, 1]) == 0
     >>> prod_signs([]) == None
     """
+    Requires(arr is not None)
     # The Ensures contract captures the full specification of the function across its three return paths.
     # The conditional expression (A if C else B) is pure and suitable for specifications.
     Ensures(Result() == (

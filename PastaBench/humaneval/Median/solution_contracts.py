@@ -10,6 +10,7 @@ def median(l: list):
     """
 
     Requires(len(l) > 0)
+    Requires(all(type(x) == int for x in l))
     # THE POINT: the result is the middle of the SORTED list — stated against sorted(l), which the
     # code never inspects positionally. Odd length: exactly the middle element.
     Ensures(len(l) % 2 == 0 or Result() == sorted(l)[len(l) // 2])
